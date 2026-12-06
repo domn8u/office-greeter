@@ -1,0 +1,28 @@
+name: Refresh staff roster
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 9 * * 1-5' # weekdays, 4-5 AM US Eastern
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run roster
+      - name: Commit changes
+        run: |
+          git config user.name "roster-bot"
+          git config user.email "roster-bot@users.noreply.github.com"
+          git add staff
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "Refresh staff roster"
+          git push

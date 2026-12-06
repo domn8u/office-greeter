@@ -1,0 +1,14 @@
+{
+  "name": "office-greeter",
+  "version": "1.0.0",
+  "scripts": {
+    "roster": "node scripts/fetch-staff.mjs"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@vladmandic/face-api": "1.7.15",
+    "cheerio": "^1.2.0"
+  },
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Welcome</title>
+  <link rel="stylesheet" href="greeter.css">
+</head>
+<body>
+  <main id="stage">
+    <div id="idle">
+      <div id="clock"></div>
+      <div id="idle-line">Welcome</div>
+    </div>
+    <div id="greeting" hidden>
+      <div class="hello">Welcome,</div>
+      <div id="names"></div>
+    </div>
+  </main>
+  <div id="status"></div>
+  <div id="debug" hidden>
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="overlay"></canvas>
+    <pre id="log"></pre>
+  </div>
+  <script type="module" src="greeter.js"></script>
+</body>
+</html>
