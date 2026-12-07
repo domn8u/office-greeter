@@ -4,7 +4,8 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 
 - Everything runs in Chrome on the device. Video never leaves the machine, and nothing is recorded or saved.
 - Faces are matched only against portraits of people listed on <https://leadershipinstitute.org/staff/>, because those people have signed the image and likeness waiver. Nobody else is ever enrolled.
-- Faces it doesn't recognize get no greeting. Between greetings the screen shows your Google Calendar (if set) or the clock.
+- Faces it doesn't recognize get no greeting.
+- The office calendar display ([calendar-display](https://domn8u.github.io/calendar-display/)) uses the same engine (`greeter-core.js`): the calendar stays up until someone is recognized, then the greeting covers it for 20 seconds. This repo's own page is a plain clock screen, handy for testing.
 
 ## How it works
 
@@ -19,8 +20,7 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 | `debug=1` | off | Shows the camera with face boxes and match scores. Use it while tuning. |
 | `threshold=0.5` | 0.5 | How close a face must be to count as a match. Lower is stricter. If it ever greets someone by the wrong name, try 0.45. If it misses people, try 0.55. |
 | `cooldown=600` | 600 | Seconds before the same person is greeted again. |
-| `show=20` | 20 | Seconds the greeting stays on screen. |
-| `calendar=...` | none | A Google Calendar to show between greetings: either a calendar ID (like `you@company.org`) or the embed URL from Google Calendar's "Integrate calendar" settings. The device remembers it, so you only add it once. `calendar=off` removes it. |
+| `show=20` | 20 | Seconds the greeting stays on screen (this repo's page only; the calendar uses 20). |
 | `camera=logitech` | first camera | Picks a camera whose name contains this text. |
 | `size=224` | 224 | How hard it looks for faces. 320 or 416 spots people farther away but is slower. 160 is fastest. |
 

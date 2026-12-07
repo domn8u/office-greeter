@@ -5,11 +5,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 #stage { height: 100%; display: grid; place-items: center; text-align: center; }
 #idle #clock { font-size: 6vw; font-weight: 300; opacity: .85; }
 #idle #idle-line { font-size: 4vw; color: var(--accent); margin-top: 1vh; }
-#calendar-view { position: fixed; inset: 0; display: flex; flex-direction: column; }
-#calendar-view header { display: flex; justify-content: space-between; align-items: baseline;
-  padding: 1.2vh 2vw; font-size: 3vw; }
-#calendar-view .cal-welcome { color: var(--accent); }
-#calendar { flex: 1; width: 100%; border: 0; background: #fff; }
 #greeting { position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
   background: var(--bg); z-index: 10; animation: fade-in .6s ease-out; }
 #greeting .hello { font-size: 5vw; font-weight: 300; }
@@ -17,9 +12,4 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 #names.many { font-size: 6vw; }
 @keyframes fade-in { from { opacity: 0; transform: translateY(2vh); } to { opacity: 1; transform: none; } }
 #status { position: fixed; left: 1vw; bottom: 1vh; font-size: 12px; opacity: .45; }
-#debug { position: fixed; right: 1vw; top: 1vh; width: 32vw; background: #000a; cursor: auto; }
-#debug video, #debug canvas { width: 100%; display: block; transform: scaleX(-1); }
-#debug canvas { position: absolute; top: 0; left: 0; }
-#debug pre { margin: 0; padding: 6px; font-size: 11px; max-height: 30vh; overflow: auto; }
-#debug.offscreen { opacity: 0; pointer-events: none; width: 320px; z-index: -1; }
 [hidden] { display: none !important; }
