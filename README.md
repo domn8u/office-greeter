@@ -4,13 +4,13 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 
 - Everything runs in Chrome on the device. Video never leaves the machine, and nothing is recorded or saved.
 - Faces are matched only against portraits of people listed on <https://leadershipinstitute.org/staff/>, because those people have signed the image and likeness waiver. Nobody else is ever enrolled.
-- Faces it doesn't recognize get no greeting. The screen just shows the clock and "Welcome".
+- Faces it doesn't recognize get no greeting. Between greetings the screen shows your Google Calendar (if set) or the clock.
 
 ## How it works
 
 1. `scripts/fetch-staff.mjs` reads the /staff page and saves each portrait to `staff/photos/`, with names in `staff/roster.json`. A GitHub Action reruns it every weekday morning, so new hires are added and people who leave are removed.
 2. When the page opens, it learns each portrait once (a few minutes the first time, then only new photos) and caches the result in the browser.
-3. It then checks the camera about 5 times a second. A person has to match in 3 of 5 consecutive frames before they are greeted, and the same person isn't greeted again for 10 minutes.
+3. It then checks the camera as fast as the device allows (the status line shows frames per second). A person has to match in 2 of 3 consecutive frames before they are greeted, and the same person isn't greeted again for 10 minutes.
 
 ## Settings (add to the URL)
 
@@ -19,8 +19,10 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 | `debug=1` | off | Shows the camera with face boxes and match scores. Use it while tuning. |
 | `threshold=0.5` | 0.5 | How close a face must be to count as a match. Lower is stricter. If it ever greets someone by the wrong name, try 0.45. If it misses people, try 0.55. |
 | `cooldown=600` | 600 | Seconds before the same person is greeted again. |
-| `show=7` | 7 | Seconds the greeting stays on screen. |
+| `show=20` | 20 | Seconds the greeting stays on screen. |
+| `calendar=...` | none | A Google Calendar to show between greetings: either a calendar ID (like `you@company.org`) or the embed URL from Google Calendar's "Integrate calendar" settings. The device remembers it, so you only add it once. `calendar=off` removes it. |
 | `camera=logitech` | first camera | Picks a camera whose name contains this text. |
+| `size=224` | 224 | How hard it looks for faces. 320 or 416 spots people farther away but is slower. 160 is fastest. |
 
 Example: `https://<you>.github.io/office-greeter/?debug=1&threshold=0.45`
 

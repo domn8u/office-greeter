@@ -5,8 +5,10 @@
 //   debug=1        show camera, face boxes and match distances
 //   threshold=0.5  max face distance to count as a match (lower = stricter)
 //   cooldown=600   seconds before the same person is greeted again
-//   show=7         seconds a greeting stays on screen
+//   show=20        seconds a greeting stays on screen
+//   calendar=<url> Google Calendar embed URL (or calendar ID) to show between greetings; remembered on this device. calendar=off clears it
 //   camera=<text>  pick a camera whose label contains this text
+//   size=224       detector input size (128-608, multiple of 32); bigger finds smaller/farther faces but is slower
 import * as faceapi from './vendor/face-api.esm.js';
 
 const params = new URLSearchParams(location.search);
@@ -14,12 +16,13 @@ const CFG = {
   debug: params.get('debug') === '1',
   threshold: parseFloat(params.get('threshold') ?? '0.5'),
   cooldownMs: parseFloat(params.get('cooldown') ?? '600') * 1000,
-  showMs: parseFloat(params.get('show') ?? '7') * 1000,
+  showMs: parseFloat(params.get('show') ?? '20') * 1000,
   camera: params.get('camera'),
-  confirmFrames: 3,     // same person must match in this many of the last WINDOW frames
-  window: 5,
-  frameGapMs: 200,
-  minFacePx: 60,        // ignore faces this small (people far across the room)
+  detectorSize: parseInt(params.get('size') ?? '224'),
+  confirmFrames: 2,     // same person must match in this many of the last WINDOW frames
+  window: 3,
+  frameGapMs: 100,
+  minFacePx: 40,        // ignore faces this small (people far across the room)
 };
 
 const $ = (id) => document.getElementById(id);
@@ -29,9 +32,31 @@ const log = (msg) => { if (CFG.debug) { const l = $('log'); l.textContent = `${m
 
 // ---------- clock ----------
 function tickClock() {
-  $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  $('clock').textContent = t; $('cal-clock').textContent = t;
 }
 setInterval(tickClock, 10_000); tickClock();
+
+// ---------- calendar (shown whenever nobody is being greeted) ----------
+function calendarUrl() {
+  const p = params.get('calendar');
+  if (p === 'off') localStorage.removeItem('greeter-calendar');
+  else if (p) localStorage.setItem('greeter-calendar', p);
+  const v = localStorage.getItem('greeter-calendar');
+  if (!v) return null;
+  if (/^https:\/\/calendar\.google\.com\//.test(v)) return v;
+  // A bare calendar ID (e.g. name@company.org): build a clean agenda-style embed.
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(v)}&ctz=${encodeURIComponent(tz)}` +
+    '&mode=WEEK&showTitle=0&showPrint=0&showTabs=0&showCalendars=0&showTz=0';
+}
+const CAL = calendarUrl();
+if (CAL) {
+  $('calendar').src = CAL;
+  $('idle').hidden = true; $('calendar-view').hidden = false;
+  // Reload the calendar every 15 minutes so new events show up.
+  setInterval(() => { if ($('greeting').hidden) $('calendar').src = CAL; }, 15 * 60_000);
+}
 
 // ---------- enrollment ----------
 async function loadRoster() {
@@ -81,7 +106,7 @@ async function startCamera() {
     deviceId = cams.find((c) => c.label.toLowerCase().includes(CFG.camera.toLowerCase()))?.deviceId;
   }
   video.srcObject = await navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(deviceId && { deviceId: { exact: deviceId } }) },
+    video: { width: { ideal: 640 }, height: { ideal: 480 }, ...(deviceId && { deviceId: { exact: deviceId } }) },
     audio: false,
   });
   await new Promise((r) => (video.readyState >= 2 ? r() : (video.onloadeddata = r)));
@@ -97,10 +122,9 @@ function greet(names) {
   const list = [...onScreen].map((n) => n.split(' ')[0]);
   $('names').textContent = list.length > 1 ? `${list.slice(0, -1).join(', ')} & ${list.at(-1)}` : list[0];
   $('names').classList.toggle('many', list.length > 2);
-  $('idle').hidden = true;
   $('greeting').hidden = false;
   clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { onScreen.clear(); $('greeting').hidden = true; $('idle').hidden = false; }, CFG.showMs);
+  hideTimer = setTimeout(() => { onScreen.clear(); $('greeting').hidden = true; }, CFG.showMs);
   log(`Greeted: ${names.join(', ')}`);
 }
 
@@ -108,13 +132,15 @@ function greet(names) {
 const recent = []; // array of Set<name> per frame
 
 async function loop(matcher) {
-  const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+  const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: CFG.detectorSize, scoreThreshold: 0.5 });
+  let frames = 0, fpsT = performance.now();
   const canvas = $('overlay');
   for (;;) {
     const t0 = performance.now();
     let results = [];
     try {
-      results = await faceapi.detectAllFaces(video, opts).withFaceLandmarks().withFaceDescriptors();
+      // Tiny landmark model: much faster on low-power devices, accurate enough for alignment.
+      results = await faceapi.detectAllFaces(video, opts).withFaceLandmarks(true).withFaceDescriptors();
     } catch (e) { log(`detect error: ${e.message}`); }
     const seen = new Set();
     const boxes = [];
@@ -133,6 +159,11 @@ async function loop(matcher) {
     if (confirmed.length) greet(confirmed);
 
     if (CFG.debug) drawDebug(canvas, boxes);
+    if (++frames === 20) {
+      const fps = 20000 / (performance.now() - fpsT);
+      $('status').textContent = `Ready: ${matcher.labeledDescriptors.length} staff · ${faceapi.tf.getBackend()} · ${fps.toFixed(1)} fps`;
+      frames = 0; fpsT = performance.now();
+    }
     const wait = CFG.frameGapMs - (performance.now() - t0);
     await new Promise((r) => setTimeout(r, Math.max(30, wait)));
   }
@@ -159,7 +190,8 @@ function scheduleNightlyReload() {
 }
 
 async function main() {
-  $('debug').hidden = !CFG.debug;
+  // The camera video must stay rendered (not display:none) or Chrome stops decoding its frames.
+  $('debug').classList.toggle('offscreen', !CFG.debug);
   try {
     status('Loading face models…');
     await faceapi.tf.ready();
@@ -167,6 +199,7 @@ async function main() {
       faceapi.nets.ssdMobilenetv1.loadFromUri('models'),
       faceapi.nets.tinyFaceDetector.loadFromUri('models'),
       faceapi.nets.faceLandmark68Net.loadFromUri('models'),
+      faceapi.nets.faceLandmark68TinyNet.loadFromUri('models'),
       faceapi.nets.faceRecognitionNet.loadFromUri('models'),
     ]);
     status('Starting camera…');
