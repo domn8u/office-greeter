@@ -9,7 +9,7 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 ## How it works
 
 1. `scripts/fetch-staff.mjs` reads the /staff page and saves each portrait to `staff/photos/`, with names in `staff/roster.json`. A GitHub Action reruns it every weekday morning, so new hires are added and people who leave are removed.
-2. When the page opens, it learns each portrait once (about 30 to 60 seconds on first load) and caches the result in the browser.
+2. When the page opens, it learns each portrait once (a few minutes the first time, then only new photos) and caches the result in the browser.
 3. It then checks the camera about 5 times a second. A person has to match in 3 of 5 consecutive frames before they are greeted, and the same person isn't greeted again for 10 minutes.
 
 ## Settings (add to the URL)

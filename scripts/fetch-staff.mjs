@@ -17,6 +17,8 @@ const PHOTO_DIR = path.join(OUT_DIR, 'photos');
 const UA = 'Mozilla/5.0 (compatible; office-greeter-roster/1.0)';
 
 const GENERIC_ALT = /^(staff image|image|photo|headshot|portrait|placeholder)?$/i;
+// Section headings near banner photos (e.g. "Our People") are not people.
+const SECTION_WORDS = /\b(our|people|staff|leadership|team|board|directors|meet)\b/i;
 const NAME_LIKE = /^[A-Z][A-Za-z'’.\-]+(?:\s+[A-Z][A-Za-z'’.\-]*){1,4}$/;
 
 function slug(s) {
@@ -70,7 +72,7 @@ async function main() {
     const src = pickSrc($(img));
     if (!src || /logo|icon|\.svg(\?|$)/i.test(src)) return;
     const name = findName($, img);
-    if (!name || excluded.has(name.toLowerCase()) || people.has(name)) return;
+    if (!name || SECTION_WORDS.test(name) || excluded.has(name.toLowerCase()) || people.has(name)) return;
     people.set(name, new URL(src, STAFF_URL).href);
   });
 
