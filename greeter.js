@@ -53,13 +53,16 @@ async function buildMatcher(roster) {
     const key = `${person.photo}#${person.sha}`;
     let desc = cache[key];
     if (!desc) {
-      status(`Learning faces ${i}/${roster.length}: ${person.name}`);
+      status(`Learning faces ${i}/${roster.length} (first run only): ${person.name}`);
       try {
         const img = await faceapi.fetchImage(person.photo);
         const det = await faceapi.detectSingleFace(img, ssd).withFaceLandmarks().withFaceDescriptor();
         desc = det ? Array.from(det.descriptor) : null;
         if (!det) log(`No face found in photo for ${person.name}`);
       } catch (e) { log(`Photo failed for ${person.name}: ${e.message}`); desc = null; }
+      // Save as we go, so a refresh part-way through keeps what was already learned.
+      cache[key] = desc;
+      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
     }
     fresh[key] = desc;
     if (desc) labeled.push(new faceapi.LabeledFaceDescriptors(person.name, [new Float32Array(desc)]));
@@ -166,9 +169,9 @@ async function main() {
       faceapi.nets.faceLandmark68Net.loadFromUri('models'),
       faceapi.nets.faceRecognitionNet.loadFromUri('models'),
     ]);
-    const matcher = await buildMatcher(await loadRoster());
     status('Starting camera…');
     await startCamera();
+    const matcher = await buildMatcher(await loadRoster());
     status(`Ready: ${matcher.labeledDescriptors.length} staff enrolled · ${faceapi.tf.getBackend()}`);
     scheduleNightlyReload();
     await loop(matcher);
