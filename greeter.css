@@ -8,10 +8,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 #greeting { position: fixed; inset: 0; display: grid; place-items: center; text-align: center;
   background: var(--bg); z-index: 10; overflow: hidden; }
 /* "Welcome, Name" on one line; shrinks to fit, and only wraps if it still can't fit */
-#greeting .line { display: inline-block; white-space: nowrap; font-size: clamp(56px, 7.5vw, 160px); line-height: 1.15; }
+#greeting .line { display: inline-block; white-space: nowrap; font-family: Lora, Georgia, serif; font-style: italic;
+  font-size: clamp(56px, 6.5vw, 140px); line-height: 1.15; }
 #greeting .line.wrap { white-space: normal; max-width: 90vw; text-wrap: balance; }
-#greeting .hello { display: inline-block; font-size: .72em; font-weight: 300; font-style: italic; }
-#names { display: inline-block; margin-left: .22em; font-weight: 700; font-style: italic; color: var(--accent); }
+#greeting .hello { display: inline-block; }
+#names { display: inline-block; margin-left: .25em; color: var(--accent); }
 #greeting .line.wrap #names { margin-left: 0; }
 /* Entry: fade in, "Welcome," slides from the left, the name from the right. Exit: the reverse. */
 #greeting.in { animation: g-bg-in .5s ease-out both; }

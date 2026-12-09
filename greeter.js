@@ -24,7 +24,9 @@ function fitLine() {
 }
 const replay = (el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; };
 
-function greet(names) {
+document.fonts.load('italic 400 100px Lora').catch(() => {});   // so the first greeting measures right
+async function greet(names) {
+  await document.fonts.load('italic 400 100px Lora').catch(() => {});
   names.forEach((n) => onScreen.add(n));
   const list = [...onScreen].map((n) => n.split(' ')[0]);
   $('names').textContent = list.length > 1 ? `${list.slice(0, -1).join(', ')} & ${list.at(-1)}` : list[0];
