@@ -10,14 +10,27 @@
 //  - teach it a face: type a staff name, have that person stand where they'll be greeted, and press
 //    "Teach this face". Signatures from the real camera match far better than studio portraits.
 //
+// Recognizers (engine=...):
+//   sface    (default) YuNet face finder + SFace recognizer from the OpenCV model zoo, run with
+//            onnxruntime-web. In tests with all /staff portraits made small, blurry, dim and
+//            webcam-like, it never gave a staff member the wrong name and named far more of them.
+//   faceapi  the original face-api.js models. Kept as a fallback (also used automatically if the
+//            SFace models can't start on a device).
+// Each recognizer keeps its own saved signatures, so faces taught to one aren't used by the other.
+//
 // URL options read from the host page's address (e.g. ?debug=1&threshold=0.5):
 //   debug=1        start with the camera panel showing
-//   threshold=0.55 max face distance to count as a match (lower = stricter)
-//   margin=0.04    the best match must beat the next-closest person by at least this much
+//   engine=sface   which recognizer to use (sface or faceapi)
+//   gpu=0          SFace only: don't try the graphics chip, run on the processor
+//   threshold=     max face distance to count as a match (lower = stricter).
+//                  Default 0.6 for sface (= similarity 0.4), 0.55 for faceapi.
+//   margin=        the best match must beat the next-closest person by at least this much.
+//                  Default 0.1 for sface, 0.04 for faceapi.
 //   cooldown=600   seconds before the same person is greeted again
 //   camera=<text>  pick a camera whose label contains this text
 //   res=1080       camera resolution to ask for (1080, 720 or 480). Higher sees farther.
-//   size=416       face-finder size for the whole picture (multiple of 32). Drops to 320 on slow devices.
+//   size=          face-finder size for the whole picture. Default 640 for sface, 416 for faceapi.
+//                  Drops automatically on slow devices.
 //   zoom=x,y,w,h   zoom box as fractions of the picture (e.g. 0.4,0.2,0.25,0.3); zoom=off clears it.
 //                  Usually easier to drag it in the camera panel. Remembered on this device.
 //   learn=0        turn off automatic learning from this camera (see below)
@@ -26,49 +39,65 @@
 // camera is saved for them on this device (up to 5 each). Taught faces are kept separately (up to 5
 // each) and are never pushed out by automatic learning. Signatures are only numbers, never images,
 // and are dropped automatically when someone leaves /staff.
-import * as faceapi from './vendor/face-api.esm.js';
 
 const asset = (p) => new URL(p, import.meta.url).href;   // files live next to this module
-const CACHE_KEY = 'greeter-descriptors-v1';      // portrait signatures, keyed by photo + hash
-const LORES_KEY = 'greeter-descriptors-lo-v1';   // same portraits shrunk to a far-away face size
-const LEARN_KEY = 'greeter-learned-v1';          // { name: [[...128 numbers], ...] } learned automatically
-const TAUGHT_KEY = 'greeter-taught-v1';          // { name: [[...128 numbers], ...] } taught in the panel
 const ZOOM_KEY = 'greeter-zoom';
 const MAX_LEARNED = 5, MAX_TAUGHT = 5;
 const RES = { 1080: [1920, 1080], 720: [1280, 720], 480: [640, 480] };
 
+// Settings that depend on the recognizer (distances mean different things for each).
+const ENGINE_DEFAULTS = {
+  // SFace distance = 1 - cosine similarity. Chosen from the synthetic doorway test: no staff member
+  // named wrongly at any size, and about 1-2% of faces of people NOT on /staff would get a name.
+  sface: { threshold: 0.6, margin: 0.1, steadySlack: 0, learnMax: 0.45, learnMargin: 0.2, sameLook: 0.08,
+    minFacePx: 30, detectorSize: 640 },
+  faceapi: { threshold: 0.55, margin: 0.04, steadySlack: 0.07, learnMax: 0.45, learnMargin: 0.1, sameLook: 0.15,
+    minFacePx: 48, detectorSize: 416 },
+};
+
 export function readOptions(params = new URLSearchParams(location.search)) {
+  const engine = params.get('engine') === 'faceapi' ? 'faceapi' : 'sface';
+  const D = ENGINE_DEFAULTS[engine];
+  const num = (key, fallback) => (params.has(key) && !isNaN(parseFloat(params.get(key))) ? parseFloat(params.get(key)) : fallback);
   return {
+    engine,
     debug: params.get('debug') === '1',
-    threshold: parseFloat(params.get('threshold') ?? '0.55'),
-    margin: parseFloat(params.get('margin') ?? '0.04'),
-    cooldownMs: parseFloat(params.get('cooldown') ?? '600') * 1000,
+    gpu: params.get('gpu') !== '0',
+    threshold: num('threshold', D.threshold),
+    margin: num('margin', D.margin),
+    cooldownMs: num('cooldown', 600) * 1000,
     camera: params.get('camera'),
     res: RES[params.get('res')] ? params.get('res') : '1080',
-    detectorSize: parseInt(params.get('size') ?? '416'),
+    detectorSize: Math.round(num('size', D.detectorSize)),
     autoSize: !params.has('size'),
     zoom: params.get('zoom'),
     learn: params.get('learn') !== '0',
-    learnMax: 0.45,       // only learn automatically from matches at least this close...
-    learnMargin: 0.1,     // ...and this far ahead of the next-closest person
-    steadySlack: 0.07,    // a face that names the same person frame after frame may be this much farther
-    trackFrames: 6,       // frames of one face averaged together before matching
+    learnMax: D.learnMax,         // only learn automatically from matches at least this close...
+    learnMargin: D.learnMargin,   // ...and this far ahead of the next-closest person
+    sameLook: D.sameLook,         // a new signature this close to a saved one adds nothing
+    steadySlack: D.steadySlack,   // a face that names the same person frame after frame may be this much farther
+    trackFrames: 6,               // frames of one face averaged together before matching
     frameGapMs: 100,
-    minFacePx: 48,        // don't name faces narrower than this many camera pixels (too blurry to tell apart)
+    minFacePx: D.minFacePx,       // don't name faces narrower than this many camera pixels (too blurry to tell apart)
   };
 }
 
-const dist = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); };
 const round32 = (n) => Math.max(224, Math.min(608, Math.round(n / 32) * 32));
-const mean = (list) => {
+const plainMean = (list) => {
   const m = new Float32Array(list[0].length);
   for (const v of list) for (let i = 0; i < m.length; i++) m[i] += v[i] / list.length;
   return m;
 };
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+const unit = (v) => { const n = Math.sqrt(dot(v, v)) || 1; return Float32Array.from(v, (x) => x / n); };
+const euclid = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); };
 const compact = (desc) => Array.from(desc, (v) => +v.toFixed(4));
+const loadImage = (url) => new Promise((resolve, reject) => {
+  const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error(`couldn't load ${url}`)); img.src = url;
+});
 
 // Closest person (by their closest stored signature) and the runner-up.
-function bestTwo(gallery, desc) {
+function bestTwo(gallery, desc, dist) {
   let best = { name: null, d: Infinity }, second = { name: null, d: Infinity };
   for (const [name, list] of gallery) {
     let d = Infinity;
@@ -82,6 +111,210 @@ function parseZoom(s) {
   const v = String(s).split(',').map(Number);
   if (v.length !== 4 || v.some((n) => !(n >= 0 && n <= 1)) || v[2] < 0.03 || v[3] < 0.03) return null;
   return { x: v[0], y: v[1], w: Math.min(v[2], 1 - v[0]), h: Math.min(v[3], 1 - v[1]) };
+}
+
+// ======================= recognizers =======================
+// Each one: find(source, { tile, slow }) -> [{ box, describe() }], where describe() gives the face's
+// signature; enrollPortrait(img) / enrollFar(img) -> signature or null; dist(a, b), lower = more alike.
+
+// ---------- YuNet + SFace (OpenCV model zoo) on onnxruntime-web ----------
+const SFACE_TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+// Rotation + uniform scale + shift that best moves the 5 face points (eyes, nose, mouth corners)
+// onto where SFace expects them in its 112x112 picture.
+function similarity(src) {
+  let mx = 0, my = 0, ux = 0, uy = 0;
+  for (let i = 0; i < 5; i++) { mx += src[i][0]; my += src[i][1]; ux += SFACE_TEMPLATE[i][0]; uy += SFACE_TEMPLATE[i][1]; }
+  mx /= 5; my /= 5; ux /= 5; uy /= 5;
+  let a = 0, b = 0, v = 0;
+  for (let i = 0; i < 5; i++) {
+    const X = src[i][0] - mx, Y = src[i][1] - my, U = SFACE_TEMPLATE[i][0] - ux, V = SFACE_TEMPLATE[i][1] - uy;
+    a += X * U + Y * V; b += X * V - Y * U; v += X * X + Y * Y;
+  }
+  const c = a / v, s = b / v;
+  return [c, s, -s, c, ux - (c * mx - s * my), uy - (s * mx + c * my)];
+}
+const iou = (a, b) => {
+  const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width), y2 = Math.min(a.y + a.height, b.y + b.height);
+  const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  return i / (a.width * a.height + b.width * b.height - i);
+};
+
+async function sfaceEngine({ gpu, detectorSize, log }) {
+  const ort = await import('./vendor/ort/ort.webgpu.min.mjs');
+  ort.env.wasm.wasmPaths = asset('vendor/ort/');
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+  ort.env.logLevel = 'error';
+  const open = (file, ep) => ort.InferenceSession.create(asset(`models/${file}`), { executionProviders: [ep], graphOptimizationLevel: 'all' });
+  let yunet = await open('yunet.onnx', 'wasm'), sface = await open('sface.onnx', 'wasm'), where = 'CPU';
+  if (gpu && navigator.gpu) {
+    // Use the graphics chip when there is one, but only after checking it gives the same answers.
+    let y2, s2;
+    try {
+      if (!(await navigator.gpu.requestAdapter())) throw new Error('no graphics adapter');
+      [y2, s2] = await Promise.all([open('yunet.onnx', 'webgpu'), open('sface.onnx', 'webgpu')]);
+      const f = new ort.Tensor('float32', Float32Array.from({ length: 3 * 112 * 112 }, (_, i) => (i * 37) % 255), [1, 3, 112, 112]);
+      const same = dot(unit((await sface.run({ data: f })).fc1.data), unit((await s2.run({ data: f })).fc1.data));
+      const y = new ort.Tensor('float32', Float32Array.from({ length: 3 * 64 * 64 }, (_, i) => (i * 53) % 255), [1, 3, 64, 64]);
+      const ya = (await yunet.run({ input: y })).bbox_8.data, yb = (await y2.run({ input: y })).bbox_8.data;
+      let worst = 0; for (let i = 0; i < ya.length; i++) worst = Math.max(worst, Math.abs(ya[i] - yb[i]));
+      if (!(same > 0.999 && worst < 0.01)) throw new Error(`graphics results differ (${same.toFixed(4)}, ${worst.toFixed(4)})`);
+      await Promise.all([yunet.release(), sface.release()]);
+      yunet = y2; sface = s2; where = 'GPU';
+    } catch (e) {
+      log(`Running on the processor (${e.message})`);
+      await Promise.all([y2?.release(), s2?.release()].filter(Boolean)).catch(() => {});
+    }
+  }
+
+  const yc = document.createElement('canvas'), yx = yc.getContext('2d', { willReadFrequently: true });
+  let ybuf = new Float32Array(0);
+  // YuNet: faces + 5 points each. The picture is shrunk to fit maxSide (never enlarged).
+  async function detect(src, sw, sh, maxSide, minScore = 0.7) {
+    const k = Math.min(1, maxSide / Math.max(sw, sh));
+    const dw = Math.max(1, Math.round(sw * k)), dh = Math.max(1, Math.round(sh * k));
+    const W = Math.ceil(dw / 32) * 32, H = Math.ceil(dh / 32) * 32;
+    if (yc.width !== W || yc.height !== H) { yc.width = W; yc.height = H; }
+    yx.fillStyle = '#000'; yx.fillRect(0, 0, W, H);
+    yx.imageSmoothingEnabled = true; yx.imageSmoothingQuality = 'high';
+    yx.drawImage(src, 0, 0, sw, sh, 0, 0, dw, dh);
+    const px = yx.getImageData(0, 0, W, H).data, P = W * H;
+    if (ybuf.length !== 3 * P) ybuf = new Float32Array(3 * P);
+    for (let i = 0, j = 0; j < P; i += 4, j++) { ybuf[j] = px[i + 2]; ybuf[P + j] = px[i + 1]; ybuf[2 * P + j] = px[i]; }  // BGR 0-255
+    const out = await yunet.run({ input: new ort.Tensor('float32', ybuf, [1, 3, H, W]) });
+    const faces = [];
+    for (const s of [8, 16, 32]) {
+      const cls = out[`cls_${s}`].data, obj = out[`obj_${s}`].data, bb = out[`bbox_${s}`].data, kp = out[`kps_${s}`].data;
+      const cols = W / s;
+      for (let i = 0; i < cls.length; i++) {
+        const score = Math.sqrt(Math.min(1, Math.max(0, cls[i])) * Math.min(1, Math.max(0, obj[i])));
+        if (score < minScore) continue;
+        const r = Math.floor(i / cols), c = i % cols;
+        const w = Math.exp(bb[i * 4 + 2]) * s, h = Math.exp(bb[i * 4 + 3]) * s;
+        const cx = (c + bb[i * 4]) * s, cy = (r + bb[i * 4 + 1]) * s;
+        const lm = [];
+        for (let n = 0; n < 5; n++) lm.push([(c + kp[i * 10 + 2 * n]) * s / k, (r + kp[i * 10 + 2 * n + 1]) * s / k]);
+        faces.push({ box: { x: (cx - w / 2) / k, y: (cy - h / 2) / k, width: w / k, height: h / k }, score, lm });
+      }
+    }
+    faces.sort((a, b) => b.score - a.score);
+    const keep = [];
+    for (const f of faces) if (keep.every((q) => iou(q.box, f.box) < 0.3)) keep.push(f);
+    return keep;
+  }
+
+  const al = document.createElement('canvas'); al.width = al.height = 112;
+  const ax = al.getContext('2d', { willReadFrequently: true });
+  const pre = document.createElement('canvas'), prex = pre.getContext('2d', { willReadFrequently: true });
+  const sbuf = new Float32Array(3 * 112 * 112);
+  // SFace: turn the face upright at 112x112 using its 5 points, then get its 128-number signature.
+  async function embed(src, lm) {
+    let m = similarity(lm), img = src;
+    if (Math.hypot(m[0], m[1]) < 0.7) {
+      // Big face: shrink just the face area smoothly first, so the small picture isn't jagged.
+      const f = Math.min(1, Math.hypot(m[0], m[1]) * 1.4);
+      const xs = lm.map((p) => p[0]), ys = lm.map((p) => p[1]);
+      const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+      const x0 = Math.max(0, Math.min(...xs) - span * 1.5), y0 = Math.max(0, Math.min(...ys) - span * 1.5);
+      const sw = Math.max(...xs) + span * 1.5 - x0, sh = Math.max(...ys) + span * 1.5 - y0;
+      pre.width = Math.max(1, Math.ceil(sw * f)); pre.height = Math.max(1, Math.ceil(sh * f));
+      prex.imageSmoothingEnabled = true; prex.imageSmoothingQuality = 'high';
+      prex.drawImage(src, x0, y0, sw, sh, 0, 0, sw * f, sh * f);
+      img = pre; m = similarity(lm.map(([x, y]) => [(x - x0) * f, (y - y0) * f]));
+    }
+    ax.setTransform(1, 0, 0, 1, 0, 0); ax.fillStyle = '#000'; ax.fillRect(0, 0, 112, 112);
+    ax.imageSmoothingEnabled = true; ax.imageSmoothingQuality = 'high';
+    ax.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]); ax.drawImage(img, 0, 0); ax.setTransform(1, 0, 0, 1, 0, 0);
+    const px = ax.getImageData(0, 0, 112, 112).data, P = 112 * 112;
+    for (let i = 0, j = 0; j < P; i += 4, j++) { sbuf[j] = px[i]; sbuf[P + j] = px[i + 1]; sbuf[2 * P + j] = px[i + 2]; }  // RGB 0-255
+    const out = await sface.run({ data: new ort.Tensor('float32', sbuf, [1, 3, 112, 112]) });
+    return unit(out.fc1.data);
+  }
+
+  // A still copy of the current video frame, so faces are cut from the same moment they were found in.
+  const still = document.createElement('canvas'), stillx = still.getContext('2d', { willReadFrequently: true });
+  const nearest = (faces, x, y) => faces.reduce((b, f) => (!b || Math.hypot(f.box.x + f.box.width / 2 - x, f.box.y + f.box.height / 2 - y) <
+    Math.hypot(b.box.x + b.box.width / 2 - x, b.box.y + b.box.height / 2 - y) ? f : b), null);
+  return {
+    label: `SFace (${where})`,
+    keys: { cache: 'greeter-sface-portrait-v1', lores: 'greeter-sface-far-v1', learn: 'greeter-sface-learned-v1', taught: 'greeter-sface-taught-v1' },
+    dist: (a, b) => 1 - dot(a, b),
+    mean: (list) => unit(plainMean(list)),
+    grab(video) {
+      if (still.width !== video.videoWidth || still.height !== video.videoHeight) { still.width = video.videoWidth; still.height = video.videoHeight; }
+      stillx.drawImage(video, 0, 0);
+      return still;
+    },
+    async find(src, { tile, slow }) {
+      const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
+      const faces = await detect(src, sw, sh, tile ? 640 : slow ? Math.min(480, detectorSize) : detectorSize);
+      return faces.map((f) => ({ box: f.box, describe: () => embed(src, f.lm) }));
+    },
+    async enrollPortrait(img) {
+      const f = (await detect(img, img.width, img.height, 640))[0];
+      return f ? compact(await embed(img, f.lm)) : null;
+    },
+    // The same portrait shrunk to a far-away doorway face size.
+    async enrollFar(img) {
+      const f = (await detect(img, img.width, img.height, 640))[0];
+      if (!f) return null;
+      const c = document.createElement('canvas'); c.width = 480; c.height = 270;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#3a3a3a'; g.fillRect(0, 0, 480, 270);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      const s = 46 / f.box.width;
+      g.drawImage(img, 240 - (f.box.x + f.box.width / 2) * s, 135 - (f.box.y + f.box.height / 2) * s, img.width * s, img.height * s);
+      const near = nearest(await detect(c, 480, 270, 640, 0.5), 240, 135);
+      return near ? compact(await embed(c, near.lm)) : null;
+    },
+  };
+}
+
+// ---------- face-api.js (the original recognizer) ----------
+async function faceapiEngine({ detectorSize }) {
+  const faceapi = await import('./vendor/face-api.esm.js');
+  await faceapi.tf.ready();
+  const models = asset('models');
+  await Promise.all([
+    faceapi.nets.ssdMobilenetv1.loadFromUri(models),
+    faceapi.nets.tinyFaceDetector.loadFromUri(models),
+    faceapi.nets.faceLandmark68Net.loadFromUri(models),
+    faceapi.nets.faceRecognitionNet.loadFromUri(models),
+  ]);
+  const ssd = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 });
+  const tinyLo = new faceapi.TinyFaceDetectorOptions({ inputSize: 480, scoreThreshold: 0.4 });
+  const full = new faceapi.TinyFaceDetectorOptions({ inputSize: detectorSize, scoreThreshold: 0.5 });
+  const fullSlow = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 });
+  return {
+    label: `face-api (${faceapi.tf.getBackend()})`,
+    keys: { cache: 'greeter-descriptors-v1', lores: 'greeter-descriptors-lo-v1', learn: 'greeter-learned-v1', taught: 'greeter-taught-v1' },
+    dist: euclid,
+    mean: plainMean,
+    grab: (video) => video,
+    async find(src, { tile, slow }) {
+      const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+      // Tiles are searched at their own resolution: enlarging them made the face finder worse in tests.
+      const opts = tile ? new faceapi.TinyFaceDetectorOptions({ inputSize: Math.min(round32(Math.max(w, h)), slow ? 416 : 608), scoreThreshold: 0.3 })
+        : slow ? fullSlow : full;
+      return (await faceapi.detectAllFaces(src, opts).withFaceLandmarks().withFaceDescriptors())
+        .map((r) => ({ box: r.detection.box, describe: async () => r.descriptor }));
+    },
+    async enrollPortrait(img) {
+      const det = await faceapi.detectSingleFace(img, ssd).withFaceLandmarks().withFaceDescriptor();
+      return det ? Array.from(det.descriptor) : null;
+    },
+    // Portrait shrunk so the face is ~55px wide, as a doorway face looks to a 1080p webcam.
+    async enrollFar(img) {
+      const big = await faceapi.detectSingleFace(img, tinyLo);
+      if (!big) return null;
+      const c = document.createElement('canvas'); c.width = 480; c.height = 270;
+      const g = c.getContext('2d'); g.fillStyle = '#3a3a3a'; g.fillRect(0, 0, 480, 270);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      const s = 55 / big.box.width, w = img.width * s, h = img.height * s;
+      g.drawImage(img, 240 - w / 2, 135 - h / 2, w, h);
+      const det = await faceapi.detectSingleFace(c, tinyLo).withFaceLandmarks().withFaceDescriptor();
+      return det ? compact(det.descriptor) : null;
+    },
+  };
 }
 
 export async function startGreeter({ onGreet, onStatus = () => {}, options = readOptions() } = {}) {
@@ -165,6 +398,10 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     zoom = null; localStorage.removeItem(ZOOM_KEY); log('Zoom cleared'); renderStat(); drawDebug(lastBoxes);
   });
 
+  // ---------- recognizer ----------
+  let engine;   // set below, once the camera is running
+  const dist = (a, b) => engine.dist(a, b);
+
   // ---------- enrollment state ----------
   // Each person: their portrait signature, plus (added in the background) the same portrait
   // shrunk to a far-away face size, plus anything taught or learned from this camera.
@@ -189,8 +426,8 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     const name = rosterName();
     if (!name) { teachMsg.textContent = 'Pick a name from the list first.'; return; }
     delete taught[name]; delete learned[name];
-    localStorage.setItem(TAUGHT_KEY, JSON.stringify(taught));
-    localStorage.setItem(LEARN_KEY, JSON.stringify(learned));
+    localStorage.setItem(engine.keys.taught, JSON.stringify(taught));
+    localStorage.setItem(engine.keys.learn, JSON.stringify(learned));
     rebuild(name);
     teachMsg.textContent = `Forgot taught and learned faces for ${name}. The portrait is still used.`;
     log(`Forgot camera faces for ${name}`);
@@ -200,9 +437,9 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     teach = null;
     if (descs.length < 3) { teachMsg.textContent = `Couldn't see ${name}'s face clearly enough. Try again a little closer or in better light.`; return; }
     const list = (taught[name] ||= []);
-    list.push(compact(mean(descs)));
+    list.push(compact(engine.mean(descs)));
     if (list.length > MAX_TAUGHT) list.shift();
-    localStorage.setItem(TAUGHT_KEY, JSON.stringify(taught));
+    localStorage.setItem(engine.keys.taught, JSON.stringify(taught));
     rebuild(name);
     teachMsg.textContent = `Learned ${name} from ${descs.length} frames (${list.length}/${MAX_TAUGHT} taught). Teaching again from another angle helps.`;
     log(`Taught ${name} (${list.length}/${MAX_TAUGHT})`);
@@ -225,10 +462,10 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   }
 
   async function buildGallery(roster) {
-    const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-    const lores = JSON.parse(localStorage.getItem(LORES_KEY) || '{}');
+    const K = engine.keys;
+    const cache = JSON.parse(localStorage.getItem(K.cache) || '{}');
+    const lores = JSON.parse(localStorage.getItem(K.lores) || '{}');
     const fresh = {}, freshLo = {};
-    const ssd = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 });
     const pendingLo = [];
     let i = 0;
     for (const person of roster) {
@@ -238,64 +475,48 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       if (desc === undefined) {
         status(`Learning faces ${i}/${roster.length} (first run only): ${person.name}`);
         try {
-          const img = await faceapi.fetchImage(asset(person.photo));
-          const det = await faceapi.detectSingleFace(img, ssd).withFaceLandmarks().withFaceDescriptor();
-          desc = det ? Array.from(det.descriptor) : null;
-          if (!det) log(`No face found in photo for ${person.name}`);
+          desc = await engine.enrollPortrait(await loadImage(asset(person.photo)));
+          if (!desc) log(`No face found in photo for ${person.name}`);
         } catch (e) { log(`Photo failed for ${person.name}: ${e.message}`); desc = null; }
         // Save as we go, so a refresh part-way through keeps what was already learned.
         cache[key] = desc;
-        localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+        localStorage.setItem(K.cache, JSON.stringify(cache));
       }
       fresh[key] = desc;
       if (!desc) continue;
-      base.set(person.name, [desc]);
-      if (lores[key] !== undefined) { freshLo[key] = lores[key]; if (lores[key]) base.get(person.name).push(lores[key]); }
-      else pendingLo.push({ person, key });
+      if (lores[key] === undefined) pendingLo.push({ person, key });
+      else freshLo[key] = lores[key];
+      base.set(person.name, [desc, ...(lores[key] ? [lores[key]] : [])]);
     }
-    localStorage.setItem(CACHE_KEY, JSON.stringify(fresh));   // also drops people who left
-    localStorage.setItem(LORES_KEY, JSON.stringify(freshLo));
+    localStorage.setItem(K.cache, JSON.stringify(fresh));   // also drops people who left
+    localStorage.setItem(K.lores, JSON.stringify(freshLo));
 
-    learned = JSON.parse(localStorage.getItem(LEARN_KEY) || '{}');
-    taught = JSON.parse(localStorage.getItem(TAUGHT_KEY) || '{}');
+    learned = JSON.parse(localStorage.getItem(K.learn) || '{}');
+    taught = JSON.parse(localStorage.getItem(K.taught) || '{}');
     for (const store of [learned, taught]) for (const name of Object.keys(store)) if (!base.has(name)) delete store[name];  // left /staff
-    localStorage.setItem(LEARN_KEY, JSON.stringify(learned));
-    localStorage.setItem(TAUGHT_KEY, JSON.stringify(taught));
+    localStorage.setItem(K.learn, JSON.stringify(learned));
+    localStorage.setItem(K.taught, JSON.stringify(taught));
     for (const name of base.keys()) rebuild(name);
     $p('#greeter-names').innerHTML = [...base.keys()].sort().map((n) => `<option value="${n.replace(/"/g, '&quot;')}">`).join('');
     return { pendingLo, freshLo };
   }
 
-  // Portrait shrunk so the face is ~55px wide, as a doorway face looks to a 1080p webcam.
-  const tinyLo = new faceapi.TinyFaceDetectorOptions({ inputSize: 480, scoreThreshold: 0.4 });
   async function enrollLowRes({ person, key }, freshLo) {
     let desc = null;
-    try {
-      const img = await faceapi.fetchImage(asset(person.photo));
-      const big = await faceapi.detectSingleFace(img, tinyLo);
-      if (big) {
-        const c = document.createElement('canvas'); c.width = 480; c.height = 270;
-        const g = c.getContext('2d'); g.fillStyle = '#3a3a3a'; g.fillRect(0, 0, 480, 270);
-        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
-        const s = 55 / big.box.width, w = img.width * s, h = img.height * s;
-        g.drawImage(img, 240 - w / 2, 135 - h / 2, w, h);
-        const det = await faceapi.detectSingleFace(c, tinyLo).withFaceLandmarks().withFaceDescriptor();
-        if (det) desc = compact(det.descriptor);
-      }
-    } catch {}
+    try { desc = await engine.enrollFar(await loadImage(asset(person.photo))); } catch {}
     freshLo[key] = desc;
-    localStorage.setItem(LORES_KEY, JSON.stringify(freshLo));
+    localStorage.setItem(engine.keys.lores, JSON.stringify(freshLo));
     if (desc && base.has(person.name)) { base.get(person.name).push(desc); rebuild(person.name); }
   }
 
   function learn(name, desc) {
     const list = (learned[name] ||= []);
     // Skip near-duplicates of what we already have; otherwise keep the newest MAX_LEARNED.
-    if (list.some((g) => dist(g, desc) < 0.15)) return;
+    if (list.some((g) => dist(g, desc) < CFG.sameLook)) return;
     list.push(compact(desc));
     if (list.length > MAX_LEARNED) list.shift();
     rebuild(name);
-    localStorage.setItem(LEARN_KEY, JSON.stringify(learned));
+    localStorage.setItem(engine.keys.learn, JSON.stringify(learned));
     log(`Learned a new look for ${name} (${list.length}/${MAX_LEARNED})`);
   }
 
@@ -356,34 +577,31 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
         const d = Math.hypot(cx - (t.box.x + t.box.width / 2), cy - (t.box.y + t.box.height / 2)) / Math.max(f.box.width, t.box.width);
         if (ratio > 0.6 && ratio < 1.6 && d < 0.9 && d < bestD) { best = t; bestD = d; }
       }
-      if (!best) { best = { descs: [], names: [] }; tracks.push(best); }
+      if (!best) { best = { descs: [], names: [], holdUntil: 0 }; tracks.push(best); }
       best.taken = true; best.box = f.box; best.seen = now;
-      best.descs.push(f.descriptor); if (best.descs.length > CFG.trackFrames) best.descs.shift();
       f.track = best;
     }
     tracks = tracks.filter((t) => now - t.seen < 1500);
   }
 
   // ---------- recognition loop ----------
-  async function detectIn(source, opts) {
-    return (await faceapi.detectAllFaces(source, opts).withFaceLandmarks().withFaceDescriptors())
-      .map((r) => ({ box: r.detection.box, descriptor: r.descriptor }));
-  }
-
   async function loop({ pendingLo, freshLo }) {
-    let opts = new faceapi.TinyFaceDetectorOptions({ inputSize: CFG.detectorSize, scoreThreshold: 0.5 });
     let slow = false, slowRuns = 0;
     const tileCanvases = [document.createElement('canvas'), document.createElement('canvas')];
     const probe = document.createElement('canvas'); probe.width = 32; probe.height = 18;
     let gain = 1;   // brightens a dark doorway before looking for faces (the face finder misses dim faces)
     const lastGreeted = new Map();
     let frames = 0, fpsT = performance.now();
+    const inside = (f, list) => {
+      const cx = f.box.x + f.box.width / 2, cy = f.box.y + f.box.height / 2;
+      return list.some((o) => cx > o.box.x && cx < o.box.x + o.box.width && cy > o.box.y && cy < o.box.y + o.box.height);
+    };
     for (;;) {
       const t0 = performance.now();
       const W = video.videoWidth, H = video.videoHeight;
       let faces = [];
       try {
-        faces = await detectIn(video, opts);
+        const src = engine.grab(video);   // this moment's picture
         if (zoom) {
           // Look inside the zoom box at full camera resolution (split in two if it's large),
           // then map boxes back to the whole picture.
@@ -396,13 +614,13 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
           for (let k = 0; k < tiles.length; k++) {
             const [tx, ty, tw, th] = tiles[k], c = tileCanvases[k];
             if (c.width !== tw || c.height !== th) { c.width = tw; c.height = th; }
-            const cx2 = c.getContext('2d');
+            const cx2 = c.getContext('2d', { willReadFrequently: true });
             cx2.filter = gain > 1.05 ? `brightness(${gain.toFixed(2)})` : 'none';
-            cx2.drawImage(video, tx, ty, tw, th, 0, 0, tw, th);
+            cx2.drawImage(src, tx, ty, tw, th, 0, 0, tw, th);
             if (k === 0 && frames % 10 === 0) {
               // Re-check how bright the zoom area is now and then (lights, daylight, auto-exposure).
               const pg = probe.getContext('2d', { willReadFrequently: true });
-              pg.drawImage(video, tx, ty, tw, th, 0, 0, 32, 18);
+              pg.drawImage(src, tx, ty, tw, th, 0, 0, 32, 18);
               const d = pg.getImageData(0, 0, 32, 18).data, lum = [];
               for (let i = 0; i < d.length; i += 4) lum.push((0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255);
               lum.sort((x, y) => x - y);
@@ -410,18 +628,15 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
               const p90 = lum[Math.floor(lum.length * 0.9)];
               gain = p90 < 0.5 ? Math.min(2, 0.7 / Math.max(0.05, p90)) : 1;
             }
-            // Search at the box's own resolution: enlarging it made the face finder worse in tests.
-            const size = Math.min(round32(Math.max(tw, th)), slow ? 416 : 608);
-            const found = await detectIn(c, new faceapi.TinyFaceDetectorOptions({ inputSize: size, scoreThreshold: 0.3 }));
-            for (const f of found) {
+            for (const f of await engine.find(c, { tile: true, slow })) {
               const b = f.box;
-              const box = new faceapi.Box({ x: b.x + tx, y: b.y + ty, width: b.width, height: b.height });
-              const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-              const dup = faces.some((o) => cx > o.box.x && cx < o.box.x + o.box.width && cy > o.box.y && cy < o.box.y + o.box.height);
-              if (!dup) faces.push({ box, descriptor: f.descriptor });
+              const moved = { ...f, box: { x: b.x + tx, y: b.y + ty, width: b.width, height: b.height } };
+              if (!inside(moved, faces)) faces.push(moved);   // tiles overlap when split
             }
           }
         }
+        // The whole picture; faces already found in the zoom box keep their brightened version.
+        for (const f of await engine.find(src, { tile: false, slow })) if (!inside(f, faces)) faces.push(f);
       } catch (e) { log(`detect error: ${e.message}`); }
 
       const now = Date.now();
@@ -434,25 +649,36 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       let teachFace = null;
       if (teach) {
         teachFace = faces.reduce((a, f) => (!a || f.box.width > a.box.width ? f : a), null);
-        if (teachFace) { teach.descs.push(teachFace.descriptor); boxes.push({ box: teachFace.box, color: '#4fc3ff', label: `teaching ${teach.name}` }); }
+        if (teachFace) {
+          try { teach.descs.push(await teachFace.describe()); } catch (e) { log(`teach error: ${e.message}`); }
+          boxes.push({ box: teachFace.box, color: '#4fc3ff', label: `teaching ${teach.name}` });
+        }
         if (now > teach.until || teach.descs.length >= 10) finishTeach();
       }
 
       const accepted = new Map(); // name -> { d, margin, desc, frames }
       for (const f of faces) {
         if (f === teachFace) continue;
-        const t = f.track, n = t.descs.length;
-        const single = bestTwo(gallery, f.descriptor);
+        const t = f.track;
+        // Someone just recognized: keep their box and name for a moment without redoing the work.
+        if (t.holdUntil > now && t.label) { boxes.push({ box: f.box, ok: t.ok, label: t.label }); continue; }
+        let desc;
+        try { desc = await f.describe(); } catch (e) { log(`match error: ${e.message}`); continue; }
+        t.descs.push(desc); if (t.descs.length > CFG.trackFrames) t.descs.shift();
+        const n = t.descs.length;
+        const single = bestTwo(gallery, desc, dist);
         t.names.push(single.best.name); if (t.names.length > CFG.trackFrames) t.names.shift();
-        const avg = n > 1 ? mean(t.descs) : f.descriptor;
-        const m = n > 1 ? bestTwo(gallery, avg) : single;
+        const avg = n > 1 ? engine.mean(t.descs) : desc;
+        const m = n > 1 ? bestTwo(gallery, avg, dist) : single;
         const steady = t.names.slice(-5).filter((x) => x === m.best.name).length >= 4;
         const ok = n >= 2 && (
           (m.best.d <= CFG.threshold && m.margin >= CFG.margin) ||
-          (steady && m.best.d <= CFG.threshold + CFG.steadySlack && m.margin >= CFG.margin + 0.02));
+          (steady && CFG.steadySlack > 0 && m.best.d <= CFG.threshold + CFG.steadySlack && m.margin >= CFG.margin + 0.02));
         const w = Math.round(f.box.width);
-        boxes.push({ box: f.box, ok, label: `${ok ? '' : '? '}${m.best.name} ${m.best.d.toFixed(2)} · ${w}px · ${n}f` });
+        t.ok = ok; t.label = `${ok ? '' : '? '}${m.best.name} ${m.best.d.toFixed(2)} · ${w}px · ${n}f`;
+        boxes.push({ box: f.box, ok, label: t.label });
         if (ok) {
+          t.holdUntil = now + 1500;
           const prev = accepted.get(m.best.name);
           if (!prev || m.best.d < prev.d) accepted.set(m.best.name, { d: m.best.d, margin: m.margin, desc: avg, frames: n });
         } else if (n >= 2 && m.best.d <= CFG.threshold + 0.15) noteNearMiss(m, w);
@@ -477,13 +703,12 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       drawDebug(boxes);
       if (++frames === 20) {
         const fps = 20000 / (performance.now() - fpsT);
-        // On a slow device, trade a little range for speed (but never below 320).
+        // On a slow device, trade a little range for speed.
         if (CFG.autoSize && !slow && (fps < 1.5 ? ++slowRuns : (slowRuns = 0)) >= 2) {
           slow = true;
-          opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 });
           log(`Slow device (${fps.toFixed(1)} fps): using smaller face-finder sizes`);
         }
-        status(`Ready: ${gallery.size} staff · ${faceapi.tf.getBackend()} · ${fps.toFixed(1)} fps` +
+        status(`Ready: ${gallery.size} staff · ${engine.label} · ${fps.toFixed(1)} fps` +
           (pendingLo.length ? ` · preparing far-away signatures (${pendingLo.length} left)` : ''));
         frames = 0; fpsT = performance.now();
       }
@@ -493,20 +718,23 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   }
 
   status('Loading face models…');
-  await faceapi.tf.ready();
-  const models = asset('models');
-  await Promise.all([
-    faceapi.nets.ssdMobilenetv1.loadFromUri(models),
-    faceapi.nets.tinyFaceDetector.loadFromUri(models),
-    faceapi.nets.faceLandmark68Net.loadFromUri(models),
-    faceapi.nets.faceRecognitionNet.loadFromUri(models),
-  ]);
+  if (CFG.engine === 'sface') {
+    try { engine = await sfaceEngine({ gpu: CFG.gpu, detectorSize: CFG.detectorSize, log }); }
+    catch (e) {
+      // Fall back to the original recognizer with its own settings.
+      log(`SFace couldn't start (${e.message}); using face-api instead`);
+      console.error(e);
+      Object.assign(CFG, readOptions(new URLSearchParams({ engine: 'faceapi' })), {
+        debug: CFG.debug, cooldownMs: CFG.cooldownMs, camera: CFG.camera, res: CFG.res, zoom: CFG.zoom, learn: CFG.learn });
+    }
+  }
+  if (!engine) engine = await faceapiEngine({ detectorSize: CFG.detectorSize });
   status('Starting camera…');
   await startCamera();
   const res = await fetch(asset('staff/roster.json'), { cache: 'no-cache' });
   if (!res.ok) throw new Error('staff/roster.json not found');
   const g = await buildGallery(await res.json());
   renderNear();
-  status(`Ready: ${gallery.size} staff enrolled · ${faceapi.tf.getBackend()}`);
+  status(`Ready: ${gallery.size} staff enrolled · ${engine.label}`);
   await loop(g);
 }
