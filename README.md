@@ -11,7 +11,7 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 
 1. `scripts/fetch-staff.mjs` reads the /staff page and saves each portrait to `staff/photos/`, with names in `staff/roster.json`. A GitHub Action reruns it every weekday morning, so new hires are added and people who leave are removed.
 2. When the page opens, it learns each portrait once (a few minutes the first time, then only new photos) and caches the result in the browser.
-3. It then checks the camera as fast as the device allows (the camera panel shows frames per second). A person has to match in 2 of 3 consecutive frames before they are greeted, and the same person isn't greeted again for 10 minutes.
+3. It then checks the camera as fast as the device allows (the camera panel shows frames per second). It follows each face from frame to frame and averages the last few frames before matching, which cancels out blur and noise. A face must be seen for at least 2 frames before it's greeted, and the same person isn't greeted again for 10 minutes. A face that keeps naming the same person frame after frame is allowed to be slightly less close (up to 0.62).
 
 ## Settings (add to the URL)
 
@@ -34,9 +34,20 @@ Shows the camera, a box around each face with the closest name and its distance 
 
 ### Zooming on a doorway
 
-On its own, the greeter only spots faces within about a metre of the camera, because a face farther away is only a few dozen pixels wide in the whole picture. To greet people at a doorway, press **D**, then drag a box over the camera picture around where faces appear in the doorway (head height, a bit wider than the door). The box is drawn as a yellow dashed outline and remembered on that device. The greeter then also searches inside the box at the camera's full resolution, which finds faces down to about 36 pixels wide (up to roughly 4 metres away with a 1080p webcam in good light). Keep the box tight: the smaller it is, the farther it can see. **Clear zoom** removes it.
+On its own, the greeter only spots faces within about a metre of the camera, because a face farther away is only a few dozen pixels wide in the whole picture. To greet people at a doorway, press **D**, then drag a box over the camera picture around where faces appear in the doorway (head height, a bit wider than the door). The box is drawn as a yellow dashed outline and remembered on that device. The greeter then also searches inside the box at the camera's full resolution (brightening it first if the doorway is dim), which finds faces a few metres away. Faces narrower than 48 pixels are outlined but never named, because they are too blurry to tell people apart reliably. Keep the box tight: the smaller it is, the farther it can see. **Clear zoom** removes it.
 
 For far-away faces it also prepares a second signature from each portrait, shrunk to doorway size, which matches small faces noticeably better. This happens in the background on first load after an update.
+
+### Teaching it a face (press D)
+
+Studio portraits can look quite different from your webcam's picture: different light, angle and sharpness. If someone isn't recognized, or the name on their box keeps changing, teach it their face:
+
+1. Press **D** to open the camera panel.
+2. Type their name in the **Staff name** box and pick it from the list. Only people on /staff are listed.
+3. Have them stand where they'll normally be greeted, looking roughly toward the camera, with nobody else in view.
+4. Press **Teach this face**. The face being learned is outlined in blue for about 3 seconds.
+
+Teaching again from another angle or in different light adds more (up to 5 per person). **Forget taught faces** clears everything taught or learned for that name; their portrait is still used. Taught faces are stored only on that device, as numbers, never images.
 
 ### Learning from the office camera
 
