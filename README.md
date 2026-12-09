@@ -22,13 +22,21 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 | `margin=0.04` | 0.04 | The best match must beat the next-closest person by this much, so look-alikes aren't mixed up. |
 | `cooldown=600` | 600 | Seconds before the same person is greeted again. |
 | `show=20` | 20 | Seconds the greeting stays on screen (this repo's page only; the calendar uses 20). |
-| `size=416` | 416 | How hard it looks for faces. 416 sees people a few steps away. 224 is faster but only sees people right up close. Slow devices drop to 320 automatically. |
+| `res=1080` | 1080 | Camera resolution to ask for (1080, 720 or 480). Higher sees farther; 720 is lighter on slow devices. |
+| `size=416` | 416 | Face-finder size for the whole picture. Slow devices drop to 320 automatically. |
+| `zoom=x,y,w,h` | none | Zoom box as fractions of the picture, e.g. `0.6,0.25,0.2,0.3`. Easier to drag it in the camera panel. `zoom=off` clears it. |
 | `camera=logitech` | first camera | Picks a camera whose name contains this text. |
 | `learn=0` | on | Turns off learning from the office camera (below). |
 
 ### The camera panel (press D)
 
 Shows the camera, a box around each face with the closest name and its distance (green = accepted, red = not), and a list of **near misses** from the last hour: people who came close but weren't greeted, with their distance and lead over the next-closest person. If someone is missed, press D and read their line. A distance just above 0.55 means the match setting could be a bit more forgiving; a small lead means they look similar to another staff member.
+
+### Zooming on a doorway
+
+On its own, the greeter only spots faces within about a metre of the camera, because a face farther away is only a few dozen pixels wide in the whole picture. To greet people at a doorway, press **D**, then drag a box over the camera picture around where faces appear in the doorway (head height, a bit wider than the door). The box is drawn as a yellow dashed outline and remembered on that device. The greeter then also searches inside the box at the camera's full resolution, which finds faces down to about 36 pixels wide (up to roughly 4 metres away with a 1080p webcam in good light). Keep the box tight: the smaller it is, the farther it can see. **Clear zoom** removes it.
+
+For far-away faces it also prepares a second signature from each portrait, shrunk to doorway size, which matches small faces noticeably better. This happens in the background on first load after an update.
 
 ### Learning from the office camera
 
