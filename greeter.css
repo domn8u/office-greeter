@@ -5,11 +5,32 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 #stage { height: 100%; display: grid; place-items: center; text-align: center; }
 #idle #clock { font-size: 6vw; font-weight: 300; opacity: .85; }
 #idle #idle-line { font-size: 4vw; color: var(--accent); margin-top: 1vh; }
-#greeting { position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
-  background: var(--bg); z-index: 10; animation: fade-in .6s ease-out; }
-#greeting .hello { font-size: 5vw; font-weight: 300; }
-#names { font-size: 9vw; font-weight: 700; color: var(--accent); line-height: 1.1; }
-#names.many { font-size: 6vw; }
-@keyframes fade-in { from { opacity: 0; transform: translateY(2vh); } to { opacity: 1; transform: none; } }
+#greeting { position: fixed; inset: 0; display: grid; place-items: center; text-align: center;
+  background: var(--bg); z-index: 10; overflow: hidden; }
+/* "Welcome, Name" on one line; shrinks to fit, and only wraps if it still can't fit */
+#greeting .line { display: inline-block; white-space: nowrap; font-size: clamp(56px, 7.5vw, 160px); line-height: 1.15; }
+#greeting .line.wrap { white-space: normal; max-width: 90vw; text-wrap: balance; }
+#greeting .hello { display: inline-block; font-size: .72em; font-weight: 300; font-style: italic; }
+#names { display: inline-block; margin-left: .22em; font-weight: 700; font-style: italic; color: var(--accent); }
+#greeting .line.wrap #names { margin-left: 0; }
+/* Entry: fade in, "Welcome," slides from the left, the name from the right. Exit: the reverse. */
+#greeting.in { animation: g-bg-in .5s ease-out both; }
+#greeting.in .hello { animation: g-hello-in .8s cubic-bezier(.2,.7,.2,1) .2s both; }
+#greeting.in #names { animation: g-name-in .9s cubic-bezier(.2,.8,.25,1) .4s both; }
+#greeting.out { animation: g-bg-out .6s ease-in .3s both; }
+#greeting.out .hello { animation: g-hello-out .45s ease-in .08s both; }
+#greeting.out #names { animation: g-name-out .45s ease-in both; }
+@keyframes g-bg-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes g-bg-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes g-hello-in { from { opacity: 0; transform: translateX(-8vw); } to { opacity: 1; transform: none; } }
+@keyframes g-hello-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(-6vw); } }
+@keyframes g-name-in { from { opacity: 0; transform: translateX(8vw) scale(.96); filter: blur(10px); }
+  to { opacity: 1; transform: none; filter: none; } }
+@keyframes g-name-out { from { opacity: 1; transform: none; filter: none; }
+  to { opacity: 0; transform: translateX(6vw); filter: blur(8px); } }
+@media (prefers-reduced-motion: reduce) {
+  #greeting.in *, #greeting.out * { animation-name: g-bg-in !important; }
+  #greeting.out * { animation-name: g-bg-out !important; }
+}
 #status { position: fixed; left: 1vw; bottom: 1vh; font-size: 12px; opacity: .45; }
 [hidden] { display: none !important; }

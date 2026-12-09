@@ -11,15 +11,34 @@ setInterval(tickClock, 10_000); tickClock();
 
 const onScreen = new Set();
 let hideTimer;
+const box = $('greeting'), line = box.querySelector('.line');
+
+// Keep "Welcome, Name" on one line: shrink it to fit the screen, and wrap only if it's still too long.
+function fitLine() {
+  line.classList.remove('wrap'); line.style.fontSize = '';
+  const max = innerWidth * 0.9, w = line.offsetWidth;
+  if (w <= max) return;
+  const base = parseFloat(getComputedStyle(line).fontSize);
+  line.style.fontSize = `${Math.max(40, base * 0.4, base * max / w)}px`;
+  if (line.offsetWidth > max) line.classList.add('wrap');
+}
+const replay = (el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; };
+
 function greet(names) {
   names.forEach((n) => onScreen.add(n));
   const list = [...onScreen].map((n) => n.split(' ')[0]);
   $('names').textContent = list.length > 1 ? `${list.slice(0, -1).join(', ')} & ${list.at(-1)}` : list[0];
-  $('names').classList.toggle('many', list.length > 2);
-  $('greeting').hidden = false;
+  const showing = !box.hidden && box.classList.contains('in');
+  box.hidden = false;
+  fitLine();
+  if (showing) replay($('names'));   // someone else arrived: bring the names in again
+  else { box.classList.remove('in', 'out'); void box.offsetWidth; box.classList.add('in'); }
   clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { onScreen.clear(); $('greeting').hidden = true; }, showMs);
+  hideTimer = setTimeout(() => { onScreen.clear(); box.classList.remove('in'); box.classList.add('out'); }, showMs);
 }
+box.addEventListener('animationend', (e) => {
+  if (e.target === box && box.classList.contains('out')) { box.hidden = true; box.classList.remove('out'); }
+});
 
 // Reload once a night to pick up roster changes.
 const next = new Date(); next.setHours(3, 0, 0, 0);
