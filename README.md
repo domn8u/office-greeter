@@ -54,7 +54,20 @@ Shows the camera, a box around each face with the closest name and its distance 
 
 On its own, the greeter reliably spots faces down to about 45 pixels wide in a 1080p picture (roughly 2–3 metres from a typical webcam). For a doorway farther away, press **D**, then drag a box over the camera picture around where faces appear in the doorway (head height, a bit wider than the door). The box is drawn as a yellow dashed outline and remembered on that device. The greeter then also searches inside the box at the camera's full resolution (brightening it first if the doorway is dim), which finds faces a few metres away. Faces narrower than 30 pixels (48 with face-api) are outlined but never named, because they are too blurry to tell people apart reliably. Keep the box tight: the smaller it is, the farther it can see. **Clear zoom** removes it.
 
-For far-away faces it also prepares a second signature from each portrait, shrunk to doorway size, which matches small faces noticeably better. This happens in the background on first load after an update.
+For far-away faces it also prepares a signature from each portrait shrunk to doorway size (see the next section).
+
+### Glasses and far-away faces (automatic)
+
+Most /staff portraits are taken without glasses, and glasses alone can push someone past the match threshold. So besides the portrait itself, the greeter makes three more signatures from every portrait: one with a pair of glasses drawn on, one shrunk to doorway size (small faces match noticeably better), and one with both (with `engine=faceapi`, only the doorway-size one). Nobody has to come by the camera for this. It runs in the background, a little at a time, on the first load after an update, and is then remembered on that device. Until it's finished, the status line says *preparing extra portrait signatures (N left)*. Like everything else, these are kept only as numbers, never images.
+
+How it did on the synthetic doorway test above, with glasses drawn onto the test faces in other shapes, colours and thicknesses than the pair drawn onto portraits (36 people, 9 conditions each):
+
+| Face width in the camera picture | ~43 px | ~60 px | ~83 px |
+|---|---|---|---|
+| Glasses wearers, portrait signatures only | 56% | 89% | 99% |
+| Glasses wearers, with the glasses signatures | 89% | 99% | 100% |
+
+No staff member was given someone else's name either way. Strangers wearing glasses given a staff name: 0% before, 1.9% after, about the same as strangers without glasses (1.7%). Results for people without glasses barely changed.
 
 ### Teaching it a face (press D)
 
