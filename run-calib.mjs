@@ -1,0 +1,10 @@
+import { chromium } from 'playwright';
+import { writeFileSync } from 'node:fs';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+const p = await b.newPage();
+p.on('pageerror', e => console.log('pageerror:', e.message));
+await p.goto('http://localhost:8770/calib2.html');
+await p.waitForFunction(() => window.RESULT, null, { timeout: 900000, polling: 2000 });
+writeFileSync('/tmp/calib/result2.json', JSON.stringify(await p.evaluate(() => window.RESULT)));
+console.log('saved');
+await b.close();
