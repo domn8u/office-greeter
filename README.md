@@ -48,7 +48,7 @@ Wrong names given to staff across all 420 tests: 9 with face-api, 0 with SFace (
 
 ### The camera panel (press D)
 
-Shows the camera, a box around each face with the closest name and its distance (green = accepted, red = not), the face's width, how many frames were averaged, how bright the face is (**light**, 0–255) and **strict** when the stricter rule below is in force. Below the picture is a list of **near misses** from the last hour: people who came close but weren't greeted, with their distance and lead over the next-closest person. If someone is missed, press D and read their line. A distance just above the threshold (0.6) means the match setting could be a bit more forgiving; a small lead means they look similar to another staff member.
+Shows the camera, a box around each face with the closest name and its distance (green = accepted, red = not), the face's width, how many frames were averaged, how bright the face is (**light**, 0–255) and **strict** when the stricter rule below is in force. Below the picture is a list of **near misses** from the last hour: people who came close but weren't greeted, with their distance, lead over the next-closest person, face size and light, and whether the strict rule applied. If someone is missed, press D and read their line. A distance just above the threshold (0.6) means the match setting could be a bit more forgiving; a small lead means they look similar to another staff member.
 
 ### Zooming on a doorway
 

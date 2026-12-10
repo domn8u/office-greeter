@@ -630,11 +630,11 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   }
 
   // Faces that came close but weren't accepted, so a missed greeting can be explained.
-  const nearMisses = new Map(); // name -> { d, margin, w, t }
-  function noteNearMiss(m, w) {
+  const nearMisses = new Map(); // name -> { d, margin, w, light, strict, t }
+  function noteNearMiss(m, w, light, strict) {
     const prev = nearMisses.get(m.best.name);
     if (!prev || m.best.d < prev.d || Date.now() - prev.t > 60_000)
-      nearMisses.set(m.best.name, { d: m.best.d, margin: m.margin, w, t: Date.now() });
+      nearMisses.set(m.best.name, { d: m.best.d, margin: m.margin, w, light, strict, t: Date.now() });
     renderNear();
   }
   function renderNear() {
@@ -643,7 +643,8 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     nearEl.textContent = rows.length
       ? `Near misses (last hour; needs ≤ ${CFG.threshold} and a ${CFG.margin === CFG.marginBig ? CFG.margin : `${CFG.margin}-${CFG.marginBig}`} lead, or ≤ ${CFG.strictThreshold} ` +
         `and a ${CFG.strictMargin} lead for a face in view a while or in dim light):\n` + rows.map(([n, v]) =>
-        `${new Date(v.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${n}  ${v.d.toFixed(2)}  lead ${v.margin.toFixed(2)}  face ${v.w}px`).join('\n')
+        `${new Date(v.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${n}  ${v.d.toFixed(2)}  lead ${v.margin.toFixed(2)}  face ${v.w}px` +
+        `${Number.isFinite(v.light) ? `  light ${Math.round(v.light)}` : ''}${v.strict ? '  (strict)' : ''}`).join('\n')
       : 'No near misses yet.';
   }
 
@@ -791,7 +792,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
           t.known = m.best.name;
           const prev = accepted.get(m.best.name);
           if (!prev || m.best.d < prev.d) accepted.set(m.best.name, { d: m.best.d, margin: m.margin, desc: avg, frames: n, light, dim });
-        } else if (!pass && n >= 2 && m.best.d <= CFG.threshold + 0.15) noteNearMiss(m, w);
+        } else if (!pass && n >= 2 && m.best.d <= CFG.threshold + 0.15) noteNearMiss(m, w, light, strict);
       }
 
       const confirmed = [...accepted.keys()].filter((n) => now - (lastGreeted.get(n) ?? 0) > CFG.cooldownMs);
