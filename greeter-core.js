@@ -115,33 +115,18 @@ const loadImage = (url) => new Promise((resolve, reject) => {
   const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error(`couldn't load ${url}`)); img.src = url;
 });
 
-// Approved portraits from the company's private photo gallery: people who aren't on /staff but have
-// signed the image and likeness waiver. This repo and its site are public, so the photos are kept
-// encrypted (staff/gallery.bin, made by scripts/gallery-pack.mjs). A device unlocks them once by
-// opening the page with #gallery-key=... (the part after # never leaves the device); the key is kept
-// in this browser's storage.
-const GALLERY_KEY = 'greeter-gallery-key';
-const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+// Approved portraits from the company's photo gallery: people who have signed the image and likeness
+// waiver but aren't on /staff (staff/gallery.json + staff/gallery/; the daily /staff refresh leaves them alone).
 async function loadGalleryPhotos(log) {
-  const m = location.hash.match(/gallery-key=([\w-]{43})/);
-  if (m) {
-    localStorage.setItem(GALLERY_KEY, m[1]);
-    history.replaceState(null, '', location.href.split('#')[0]);
-    log('Photo-gallery key saved on this device');
-  }
-  const res = await fetch(asset('staff/gallery.bin'), { cache: 'no-cache' }).catch(() => null);
-  if (!res || !res.ok) return [];
-  const key = localStorage.getItem(GALLERY_KEY);
-  if (!key) { log('Photo-gallery portraits are locked on this device: open the key link once to add them'); return []; }
+  localStorage.removeItem('greeter-gallery-key');   // left over from the short-lived encrypted version
   try {
-    const buf = new Uint8Array(await res.arrayBuffer());
-    const k = await crypto.subtle.importKey('raw', fromB64(key), 'AES-GCM', false, ['decrypt']);
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.subarray(0, 12) }, k, buf.subarray(12));
-    const { people } = JSON.parse(new TextDecoder().decode(plain));
+    const res = await fetch(asset('staff/gallery.json'), { cache: 'no-cache' });
+    if (!res.ok) return [];
+    const people = await res.json();
     log(`Photo gallery: ${people.length} portraits of ${new Set(people.map((p) => p.name)).size} people`);
-    return people.map(({ jpeg, ...p }) => ({ ...p, src: URL.createObjectURL(new Blob([fromB64(jpeg)], { type: 'image/jpeg' })) }));
+    return people;
   } catch (e) {
-    log(`Photo-gallery portraits couldn't be unlocked (${e.name}): open the newest key link`);
+    log(`staff/gallery.json skipped: ${e.message}`);
     return [];
   }
 }
@@ -579,7 +564,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       if (desc === undefined) {
         status(`Learning faces ${i}/${roster.length} (first run only): ${person.name}`);
         try {
-          desc = await engine.enrollPortrait(await loadImage(person.src || asset(person.photo)));
+          desc = await engine.enrollPortrait(await loadImage(asset(person.photo)));
           if (!desc) log(`No face found in photo for ${person.name}`);
         } catch (e) { log(`Photo failed for ${person.name}: ${e.message}`); desc = null; }
         // Save as we go, so a refresh part-way through keeps what was already learned.
@@ -644,7 +629,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   async function enrollExtra({ person, key, n }, freshExtras) {
     const x = engine.extras[n];
     let desc = null;
-    try { desc = await x.make(await loadImage(person.src || asset(person.photo))); } catch {}
+    try { desc = await x.make(await loadImage(asset(person.photo))); } catch {}
     freshExtras[n][key] = desc;
     localStorage.setItem(x.key, JSON.stringify(freshExtras[n]));
     if (desc && base.has(person.name)) { base.get(person.name).push(desc); rebuild(person.name); }
@@ -907,8 +892,6 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   if (!res.ok) throw new Error('staff/roster.json not found');
   const roster = await res.json();
   for (const p of await loadGalleryPhotos(log)) roster.push({ ...p, from: p.from || 'gallery' });
-  // Unlocked from another tab (unlock.html): start again so the gallery portraits are added.
-  addEventListener('storage', (e) => { if (e.key === GALLERY_KEY && e.newValue && e.newValue !== e.oldValue) location.reload(); });
   const g = await buildGallery(roster);
   renderNear();
   status(`Ready: ${gallery.size} staff enrolled · ${engine.label}`);
