@@ -25,7 +25,9 @@
 //   threshold=     max face distance to count as a match (lower = stricter).
 //                  Default 0.6 for sface (= similarity 0.4), 0.55 for faceapi.
 //   margin=        the best match must beat the next-closest person by at least this much.
-//                  Default 0.1 for sface, 0.04 for faceapi.
+//                  Default 0.12 for sface (0.15 for faces at least 70 px wide), 0.04 for faceapi.
+//                  Stricter still (0.5 and a 0.2 lead for sface) for a face that has been in view
+//                  for 2-3 seconds without being recognized, or in a dark room.
 //   cooldown=600   seconds before the same person is greeted again
 //   camera=<text>  pick a camera whose label contains this text
 //   res=1080       camera resolution to ask for (1080, 720 or 480). Higher sees farther.
@@ -47,12 +49,19 @@ const RES = { 1080: [1920, 1080], 720: [1280, 720], 480: [640, 480] };
 
 // Settings that depend on the recognizer (distances mean different things for each).
 const ENGINE_DEFAULTS = {
-  // SFace distance = 1 - cosine similarity. Chosen from the synthetic doorway test: no staff member
-  // named wrongly at any size, and about 1-2% of faces of people NOT on /staff would get a name.
-  sface: { threshold: 0.6, margin: 0.1, steadySlack: 0, learnMax: 0.45, learnMargin: 0.2, sameLook: 0.08,
-    minFacePx: 30, detectorSize: 640 },
-  faceapi: { threshold: 0.55, margin: 0.04, steadySlack: 0.07, learnMax: 0.45, learnMargin: 0.1, sameLook: 0.15,
-    minFacePx: 48, detectorSize: 416 },
+  // SFace distance = 1 - cosine similarity. Chosen from synthetic tests on all 108 portraits.
+  // Wrong names come from look-alikes winning by a hair, so the best match must also beat the
+  // next-closest person clearly (by more for big, sharp faces, where that's easy for the real person).
+  // Someone who stays in view without being recognized gets many chances to be mistaken for a
+  // look-alike (about 1 in 11 in dim light in tests), so after 15 tries (2-3 seconds), and in a dark
+  // room, the match must be much closer ("strict"). Staff are normally greeted on the 3rd frame.
+  sface: { threshold: 0.6, margin: 0.12, marginBig: 0.15, bigFacePx: 70, steadySlack: 0,
+    strictThreshold: 0.5, strictMargin: 0.2, lingerTries: 15, dimLight: 40, tooDarkLight: 20,
+    learnMax: 0.45, learnMargin: 0.2, sameLook: 0.08, minFacePx: 30, detectorSize: 640 },
+  // face-api's distances are on another scale; its strict values are a rough equivalent.
+  faceapi: { threshold: 0.55, margin: 0.04, marginBig: 0.04, bigFacePx: 70, steadySlack: 0.07,
+    strictThreshold: 0.48, strictMargin: 0.08, lingerTries: 15, dimLight: 0, tooDarkLight: 0,
+    learnMax: 0.45, learnMargin: 0.1, sameLook: 0.15, minFacePx: 48, detectorSize: 416 },
 };
 
 export function readOptions(params = new URLSearchParams(location.search)) {
@@ -65,6 +74,13 @@ export function readOptions(params = new URLSearchParams(location.search)) {
     gpu: params.get('gpu') !== '0',
     threshold: num('threshold', D.threshold),
     margin: num('margin', D.margin),
+    marginBig: Math.max(num('margin', D.margin), D.marginBig),   // lead needed for faces at least bigFacePx wide
+    bigFacePx: D.bigFacePx,
+    strictThreshold: Math.min(num('threshold', D.threshold), D.strictThreshold),   // for the "strict" cases:
+    strictMargin: Math.max(num('margin', D.margin), D.strictMargin),             // lingering or dim faces
+    lingerTries: D.lingerTries,   // this many tries on a face without recognizing it -> strict
+    dimLight: D.dimLight,         // face brightness (0-255, before any brightening) below this -> strict
+    tooDarkLight: D.tooDarkLight, // ...and below this, don't name at all
     cooldownMs: num('cooldown', 600) * 1000,
     camera: params.get('camera'),
     res: RES[params.get('res')] ? params.get('res') : '1080',
@@ -72,7 +88,7 @@ export function readOptions(params = new URLSearchParams(location.search)) {
     autoSize: !params.has('size'),
     zoom: params.get('zoom'),
     learn: params.get('learn') !== '0',
-    learnMax: D.learnMax,         // only learn automatically from matches at least this close...
+    learnMax: D.learnMax,         // only learn automatically from well-lit matches at least this close...
     learnMargin: D.learnMargin,   // ...and this far ahead of the next-closest person
     sameLook: D.sameLook,         // a new signature this close to a saved one adds nothing
     steadySlack: D.steadySlack,   // a face that names the same person frame after frame may be this much farther
@@ -251,7 +267,14 @@ async function sfaceEngine({ gpu, detectorSize, log }) {
     const px = ax.getImageData(0, 0, 112, 112).data, P = 112 * 112;
     for (let i = 0, j = 0; j < P; i += 4, j++) { sbuf[j] = px[i]; sbuf[P + j] = px[i + 1]; sbuf[2 * P + j] = px[i + 2]; }  // RGB 0-255
     const out = await sface.run({ data: new ort.Tensor('float32', sbuf, [1, 3, 112, 112]) });
-    return unit(out.fc1.data);
+    const desc = unit(out.fc1.data);
+    // How bright the face is (eyes to chin, 0-255), to recognize a dark room.
+    let sum = 0, cnt = 0;
+    for (let y = 30; y < 104; y += 2) for (let x = 24; x < 88; x += 2) {
+      const i = (y * 112 + x) * 4; sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; cnt++;
+    }
+    desc.light = sum / cnt;
+    return desc;
   }
 
   // A still copy of the current video frame, so faces are cut from the same moment they were found in.
@@ -442,6 +465,16 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   const gallery = new Map();  // name -> base + taught + learned
   let learned = {}, taught = {};
   const rebuild = (name) => gallery.set(name, [...base.get(name), ...(taught[name] || []), ...(learned[name] || [])]);
+  // A face from the camera is only learned for someone if it's closer to that person's own portrait
+  // signatures than to anyone else's, so a mistake can't teach the greeter to repeat it.
+  function anchored(name, desc) {
+    let own = Infinity, other = Infinity;
+    for (const [n, list] of base) for (const g of list) {
+      const d = dist(g, desc);
+      if (n === name) own = Math.min(own, d); else other = Math.min(other, d);
+    }
+    return own < other;
+  }
 
   // ---------- teaching: collect the biggest face in view for ~3 seconds, save its average ----------
   let teach = null;   // { name, until, descs: [] }
@@ -532,6 +565,14 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     learned = JSON.parse(localStorage.getItem(K.learn) || '{}');
     taught = JSON.parse(localStorage.getItem(K.taught) || '{}');
     for (const store of [learned, taught]) for (const name of Object.keys(store)) if (!base.has(name)) delete store[name];  // left /staff
+    // Drop learned looks that resemble someone else's portrait more than the person's own.
+    let dropped = 0;
+    for (const name of Object.keys(learned)) {
+      const keep = learned[name].filter((g) => anchored(name, g));
+      dropped += learned[name].length - keep.length;
+      learned[name] = keep;
+    }
+    if (dropped) log(`Removed ${dropped} learned look${dropped > 1 ? 's' : ''} that looked more like someone else`);
     localStorage.setItem(K.learn, JSON.stringify(learned));
     localStorage.setItem(K.taught, JSON.stringify(taught));
     for (const name of base.keys()) rebuild(name);
@@ -596,7 +637,8 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     const cutoff = Date.now() - 60 * 60_000;
     const rows = [...nearMisses].filter(([, v]) => v.t > cutoff).sort((a, b) => b[1].t - a[1].t).slice(0, 8);
     nearEl.textContent = rows.length
-      ? `Near misses (last hour, needs ≤ ${CFG.threshold} and a ${CFG.margin} lead):\n` + rows.map(([n, v]) =>
+      ? `Near misses (last hour; needs ≤ ${CFG.threshold} and a ${CFG.margin === CFG.marginBig ? CFG.margin : `${CFG.margin}-${CFG.marginBig}`} lead, or ≤ ${CFG.strictThreshold} ` +
+        `and a ${CFG.strictMargin} lead for a face in view a while or in dim light):\n` + rows.map(([n, v]) =>
         `${new Date(v.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${n}  ${v.d.toFixed(2)}  lead ${v.margin.toFixed(2)}  face ${v.w}px`).join('\n')
       : 'No near misses yet.';
   }
@@ -616,11 +658,16 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
         const d = Math.hypot(cx - (t.box.x + t.box.width / 2), cy - (t.box.y + t.box.height / 2)) / Math.max(f.box.width, t.box.width);
         if (ratio > 0.6 && ratio < 1.6 && d < 0.9 && d < bestD) { best = t; bestD = d; }
       }
-      if (!best) { best = { descs: [], names: [], holdUntil: 0 }; tracks.push(best); }
+      if (!best) { best = { descs: [], names: [], lights: [], holdUntil: 0, tries: 0 }; tracks.push(best); }
+      else if (now - best.seen > 1500) {
+        // Back after a gap (lost for a moment, or someone else in the same spot): start the averaging
+        // afresh, but keep count of how many tries this spot has had.
+        Object.assign(best, { descs: [], names: [], lights: [], holdUntil: 0, pass: null, known: null });
+      }
       best.taken = true; best.box = f.box; best.seen = now;
       f.track = best;
     }
-    tracks = tracks.filter((t) => now - t.seen < 1500);
+    tracks = tracks.filter((t) => now - t.seen < 10_000);
   }
 
   // ---------- recognition loop ----------
@@ -669,7 +716,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
             }
             for (const f of await engine.find(c, { tile: true, slow })) {
               const b = f.box;
-              const moved = { ...f, box: { x: b.x + tx, y: b.y + ty, width: b.width, height: b.height } };
+              const moved = { ...f, box: { x: b.x + tx, y: b.y + ty, width: b.width, height: b.height }, gain: gain > 1.05 ? gain : 1 };
               if (!inside(moved, faces)) faces.push(moved);   // tiles overlap when split
             }
           }
@@ -704,33 +751,56 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
         let desc;
         try { desc = await f.describe(); } catch (e) { log(`match error: ${e.message}`); continue; }
         t.descs.push(desc); if (t.descs.length > CFG.trackFrames) t.descs.shift();
+        // Face brightness as the camera saw it (undoing any doorway brightening); SFace only.
+        if (desc.light !== undefined) { t.lights.push(desc.light / (f.gain || 1)); if (t.lights.length > CFG.trackFrames) t.lights.shift(); }
+        const light = t.lights.length ? t.lights.reduce((a, b) => a + b, 0) / t.lights.length : Infinity;
         const n = t.descs.length;
+        const w = Math.round(f.box.width);
+        const lightTag = Number.isFinite(light) ? ` · light ${Math.round(light)}` : '';
+        if (light < CFG.tooDarkLight) {
+          t.ok = false; t.pass = null; t.label = `too dark to name${lightTag}`;
+          boxes.push({ box: f.box, ok: false, label: t.label });
+          continue;
+        }
         const single = bestTwo(gallery, desc, dist);
         t.names.push(single.best.name); if (t.names.length > CFG.trackFrames) t.names.shift();
         const avg = n > 1 ? engine.mean(t.descs) : desc;
         const m = n > 1 ? bestTwo(gallery, avg, dist) : single;
         const steady = t.names.slice(-5).filter((x) => x === m.best.name).length >= 4;
-        const ok = n >= 2 && (
-          (m.best.d <= CFG.threshold && m.margin >= CFG.margin) ||
-          (steady && CFG.steadySlack > 0 && m.best.d <= CFG.threshold + CFG.steadySlack && m.margin >= CFG.margin + 0.02));
-        const w = Math.round(f.box.width);
-        t.ok = ok; t.label = `${ok ? '' : '? '}${m.best.name} ${m.best.d.toFixed(2)} · ${w}px · ${n}f`;
+        // Strict when this face has been around a while without being recognized, or the room is dark
+        // (but not for the person this face was already recognized as).
+        const dim = light < CFG.dimLight;
+        const strict = t.known !== m.best.name && (t.tries >= CFG.lingerTries || dim);
+        const lead = strict ? CFG.strictMargin : w >= CFG.bigFacePx ? CFG.marginBig : CFG.margin;
+        const pass = n >= 2 && (
+          (m.best.d <= (strict ? CFG.strictThreshold : CFG.threshold) && m.margin >= lead) ||
+          (!strict && steady && CFG.steadySlack > 0 && m.best.d <= CFG.threshold + CFG.steadySlack && m.margin >= lead + 0.02));
+        // ...and the same answer on two frames in a row, so one odd frame can't name anyone.
+        const ok = pass && t.pass === m.best.name;
+        t.pass = pass ? m.best.name : null;
+        if (n >= 2 && !ok) t.tries++;
+        t.ok = ok;
+        t.label = `${ok ? '' : '? '}${m.best.name} ${m.best.d.toFixed(2)} · ${w}px · ${n}f${lightTag}${strict ? ' · strict' : ''}`;
         boxes.push({ box: f.box, ok, label: t.label });
         if (ok) {
           t.holdUntil = now + 1500;
+          t.known = m.best.name;
           const prev = accepted.get(m.best.name);
-          if (!prev || m.best.d < prev.d) accepted.set(m.best.name, { d: m.best.d, margin: m.margin, desc: avg, frames: n });
-        } else if (n >= 2 && m.best.d <= CFG.threshold + 0.15) noteNearMiss(m, w);
+          if (!prev || m.best.d < prev.d) accepted.set(m.best.name, { d: m.best.d, margin: m.margin, desc: avg, frames: n, light, dim });
+        } else if (!pass && n >= 2 && m.best.d <= CFG.threshold + 0.15) noteNearMiss(m, w);
       }
 
       const confirmed = [...accepted.keys()].filter((n) => now - (lastGreeted.get(n) ?? 0) > CFG.cooldownMs);
       if (confirmed.length) {
         confirmed.forEach((n) => lastGreeted.set(n, now));
-        log(`Greeted: ${confirmed.map((n) => `${n} ${accepted.get(n).d.toFixed(2)} (${accepted.get(n).frames} frames)`).join(', ')}`);
+        log(`Greeted: ${confirmed.map((n) => { const a = accepted.get(n); return `${n} ${a.d.toFixed(2)} (lead ${a.margin.toFixed(2)}` +
+          `${Number.isFinite(a.light) ? `, light ${Math.round(a.light)}` : ''}, ${a.frames} frames)`; }).join(', ')}`);
         onGreet(confirmed);
       }
       if (CFG.learn && !teach) {
-        for (const [n, s] of accepted) if (s.d <= CFG.learnMax && s.margin >= CFG.learnMargin) learn(n, s.desc);
+        for (const [n, s] of accepted) {
+          if (s.d <= CFG.learnMax && s.margin >= CFG.learnMargin && !s.dim && anchored(n, s.desc)) learn(n, s.desc);
+        }
       }
       // Prepare extra portrait signatures (far-away, with glasses) a little at a time, first run after
       // an update: whenever nobody is in view, and every 5th frame otherwise.

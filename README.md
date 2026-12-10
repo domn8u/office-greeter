@@ -11,7 +11,7 @@ A full-screen web page that watches the office webcam and shows **"Welcome, (fir
 
 1. `scripts/fetch-staff.mjs` reads the /staff page and saves each portrait to `staff/photos/`, with names in `staff/roster.json`. A GitHub Action reruns it every weekday morning, so new hires are added and people who leave are removed.
 2. When the page opens, it learns each portrait once (a minute or two the first time, then only new photos) and caches the result in the browser.
-3. It then checks the camera as fast as the device allows (the camera panel shows frames per second). It follows each face from frame to frame and averages the last few frames before matching, which cancels out blur and noise. A face must be seen for at least 2 frames before it's greeted, and the same person isn't greeted again for 10 minutes.
+3. It then checks the camera as fast as the device allows (the camera panel shows frames per second). It follows each face from frame to frame and averages the last few frames before matching, which cancels out blur and noise. Two frames in a row must agree on who it is before anyone is greeted (usually the 3rd frame), and the same person isn't greeted again for 10 minutes.
 
 ## Recognizers
 
@@ -37,7 +37,7 @@ Wrong names given to staff across all 420 tests: 9 with face-api, 0 with SFace (
 | `engine=faceapi` | sface | Which recognizer to use: `sface` or `faceapi` (the original). |
 | `gpu=0` | on | SFace only: don't use the graphics chip, run on the processor. |
 | `threshold=0.6` | 0.6 (faceapi: 0.55) | How close a face must be to count as a match (distance; lower is stricter). For SFace, 0.6 means a similarity of 0.4. |
-| `margin=0.1` | 0.1 (faceapi: 0.04) | The best match must beat the next-closest person by this much, so look-alikes aren't mixed up. |
+| `margin=0.12` | 0.12, or 0.15 for faces at least 70 px wide (faceapi: 0.04) | The best match must beat the next-closest person by this much, so look-alikes aren't mixed up. Stricter still for faces that stay in view unrecognized or are in a dark room (see below). |
 | `cooldown=600` | 600 | Seconds before the same person is greeted again. |
 | `show=20` | 20 | Seconds the greeting stays on screen (this repo's page only; the calendar uses 20). |
 | `res=1080` | 1080 | Camera resolution to ask for (1080, 720 or 480). Higher sees farther; 720 is lighter on slow devices. |
@@ -48,7 +48,7 @@ Wrong names given to staff across all 420 tests: 9 with face-api, 0 with SFace (
 
 ### The camera panel (press D)
 
-Shows the camera, a box around each face with the closest name and its distance (green = accepted, red = not), and a list of **near misses** from the last hour: people who came close but weren't greeted, with their distance and lead over the next-closest person. If someone is missed, press D and read their line. A distance just above the threshold (0.6) means the match setting could be a bit more forgiving; a small lead means they look similar to another staff member.
+Shows the camera, a box around each face with the closest name and its distance (green = accepted, red = not), the face's width, how many frames were averaged, how bright the face is (**light**, 0–255) and **strict** when the stricter rule below is in force. Below the picture is a list of **near misses** from the last hour: people who came close but weren't greeted, with their distance and lead over the next-closest person. If someone is missed, press D and read their line. A distance just above the threshold (0.6) means the match setting could be a bit more forgiving; a small lead means they look similar to another staff member.
 
 ### Zooming on a doorway
 
@@ -69,6 +69,27 @@ How it did on the synthetic doorway test above, with glasses drawn onto the test
 
 No staff member was given someone else's name either way. Strangers wearing glasses given a staff name: 0% before, 1.9% after, about the same as strangers without glasses (1.7%). Results for people without glasses barely changed.
 
+### Look-alikes, dark rooms and people who stay in view
+
+Wrong names come from look-alikes. When someone's own portrait doesn't match well (a dark room, an unusual angle, or a visitor who isn't on /staff), the closest staff member can come out ahead by a hair. And someone who stays in view gives the greeter a new chance to make that mistake on every frame. The greeter guards against this in four ways:
+
+- The best match must beat the next-closest person by a clear lead: 0.12, or 0.15 for faces at least 70 pixels wide, where a clear lead is easy for the real person.
+- Two frames in a row must agree before anyone is greeted.
+- A face that has had 15 tries (2–3 seconds) without being recognized, or one in a dark room (face light under 40), must match much more closely: distance 0.5 or less and a 0.2 lead. A face darker than 20 isn't named at all.
+- The greeter only learns from faces in decent light, and only when the face is closer to that person's own portrait than to anyone else's. Learned faces that fail this check are removed when the page loads, so an earlier mix-up can't keep repeating.
+
+In a synthetic test, 108 people each stayed in view for 48 frames (about 8 seconds), with their own portrait removed so that they stand in for a visitor or for someone whose portrait doesn't match:
+
+| Light | Given someone else's name before | After |
+|---|---|---|
+| Normal office (webcam-like) | 4.6% | 0% |
+| Dim | 9.3% | 0% |
+| Dark room (grainy, smeared by the camera's noise reduction) | 8.3% | 0% |
+
+With their own portraits enrolled, the same people were greeted 99% of the time either way, now on the 3rd frame instead of the 2nd. On the short doorway tests above, the cost falls on the smallest, dimmest faces: at ~43 px, 84% instead of 89% for glasses-wearers and 84% instead of 92% in dim light, with no change at ~60 px and above. Strangers given a name dropped from about 2–3% to 0–0.2%.
+
+Taught faces aren't changed by any of this. If someone is regularly missed in a dim spot, teaching their face there still helps.
+
 ### Teaching it a face (press D)
 
 Studio portraits can look quite different from your webcam's picture: different light, angle and sharpness. If someone isn't recognized, or the name on their box keeps changing, teach it their face:
@@ -82,7 +103,7 @@ Teaching again from another angle or in different light adds more (up to 5 per p
 
 ### Learning from the office camera
 
-Each person starts with one studio portrait, which can look quite different from the office webcam. When someone is recognized with high confidence, the greeter saves a face signature from this camera for them (up to 5 each, only on this device, numbers only, never images). Recognition gets faster and more reliable after a few visits. People who leave /staff are dropped automatically.
+Each person starts with one studio portrait, which can look quite different from the office webcam. When someone is recognized with high confidence in decent light, and the face is closer to their own portrait than to anyone else's, the greeter saves a face signature from this camera for them (up to 5 each, only on this device, numbers only, never images). Recognition gets faster and more reliable after a few visits. People who leave /staff are dropped automatically.
 
 ## Chromebook setup
 
