@@ -298,7 +298,10 @@ async function sfaceEngine({ gpu, detectorSize, log }) {
   }
   return {
     label: `SFace (${where})`,
-    keys: { cache: 'greeter-sface-portrait-v1', learn: 'greeter-sface-learned-v1', taught: 'greeter-sface-taught-v1' },
+    // Learned faces were reset once (v1 -> v2) on 2026-12-10, when the look-alike safeguards arrived,
+    // in case a mix-up had already been learned. Taught faces are kept.
+    keys: { cache: 'greeter-sface-portrait-v1', learn: 'greeter-sface-learned-v2', taught: 'greeter-sface-taught-v1',
+      retired: ['greeter-sface-learned-v1'] },
     extras: [
       { kind: 'far-away', key: 'greeter-sface-far-v1', make: (img) => enrollExtra(img, false, true) },
       { kind: 'with glasses', key: 'greeter-sface-glasses-v1', make: (img) => enrollExtra(img, true, false) },
@@ -562,6 +565,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     localStorage.setItem(K.cache, JSON.stringify(fresh));   // also drops people who left
     engine.extras.forEach((x, n) => localStorage.setItem(x.key, JSON.stringify(freshExtras[n])));
 
+    for (const old of K.retired || []) localStorage.removeItem(old);
     learned = JSON.parse(localStorage.getItem(K.learn) || '{}');
     taught = JSON.parse(localStorage.getItem(K.taught) || '{}');
     for (const store of [learned, taught]) for (const name of Object.keys(store)) if (!base.has(name)) delete store[name];  // left /staff

@@ -103,7 +103,7 @@ Teaching again from another angle or in different light adds more (up to 5 per p
 
 ### Learning from the office camera
 
-Each person starts with one studio portrait, which can look quite different from the office webcam. When someone is recognized with high confidence in decent light, and the face is closer to their own portrait than to anyone else's, the greeter saves a face signature from this camera for them (up to 5 each, only on this device, numbers only, never images). Recognition gets faster and more reliable after a few visits. People who leave /staff are dropped automatically.
+Each person starts with one studio portrait, which can look quite different from the office webcam. When someone is recognized with high confidence in decent light, and the face is closer to their own portrait than to anyone else's, the greeter saves a face signature from this camera for them (up to 5 each, only on this device, numbers only, never images). Recognition gets faster and more reliable after a few visits. People who leave /staff are dropped automatically. Learned faces were cleared once on 10 December 2026, when the look-alike safeguards above arrived, in case a mix-up had already been learned; they're relearned on their own. Taught faces were kept.
 
 ## Chromebook setup
 
