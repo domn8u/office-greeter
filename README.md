@@ -3,7 +3,7 @@
 A full-screen web page that watches the office webcam and shows **"Welcome, (first name)"** when a staff member walks up.
 
 - Everything runs in Chrome on the device. Video never leaves the machine and nothing is recorded. The only things it saves (on the device) are face signatures: numbers, never images.
-- Faces are matched only against portraits of people listed on <https://leadershipinstitute.org/staff/>, because those people have signed the image and likeness waiver. Nobody else is ever enrolled.
+- Faces are matched only against portraits of people who have signed the image and likeness waiver: everyone listed on <https://leadershipinstitute.org/staff/>, plus approved portraits from the company's private photo gallery (see [People from the photo gallery](#people-from-the-photo-gallery)). Nobody else is ever enrolled.
 - Faces it doesn't recognize get no greeting.
 - The office calendar display ([calendar-display](https://domn8u.github.io/calendar-display/)) uses the same engine (`greeter-core.js`): the calendar stays up until someone is recognized, then the greeting covers it for 20 seconds. This repo's own page is a plain clock screen, handy for testing.
 
@@ -89,6 +89,14 @@ In a synthetic test, 108 people each stayed in view for 48 frames (about 8 secon
 With their own portraits enrolled, the same people were greeted 99% of the time either way, now on the 3rd frame instead of the 2nd. On the short doorway tests above, the cost falls on the smallest, dimmest faces: at ~43 px, 84% instead of 89% for glasses-wearers and 84% instead of 92% in dim light, with no change at ~60 px and above. Strangers given a name dropped from about 2–3% to 0–0.2%.
 
 Taught faces aren't changed by any of this. If someone is regularly missed in a dim spot, teaching their face there still helps.
+
+### People from the photo gallery
+
+Some people who have signed the waiver aren't on /staff (or not yet), so approved portraits from the company's private photo gallery are added too: staff portraits and the Fall 2026 intern class. Because this repo and its website are public, those photos are stored encrypted in `staff/gallery.bin`, and nobody can see them without the key.
+
+- **Unlocking on a device:** open the greeter or the calendar page once with the key link (`…/#gallery-key=…`, kept privately by the office). The part after `#` is never sent to any server; the page saves the key in that browser and removes it from the address bar. The camera panel log says how many gallery portraits were added, or that they're still locked.
+- **Same person, two names:** if a gallery photo is of someone already on /staff under another name (a new surname, a nickname, a spelling difference), the greeter notices that the faces match and greets them by their /staff name, so one face never has two names competing.
+- **Adding or removing people:** `GALLERY_KEY=… node scripts/gallery-pack.mjs unpack <folder>` gives the photos and `list.json`; edit them, then `pack <folder>` and commit `staff/gallery.bin`. Interns and others who leave aren't removed automatically.
 
 ### Teaching it a face (press D)
 

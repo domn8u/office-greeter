@@ -57,11 +57,13 @@ const ENGINE_DEFAULTS = {
   // room, the match must be much closer ("strict"). Staff are normally greeted on the 3rd frame.
   sface: { threshold: 0.6, margin: 0.12, marginBig: 0.15, bigFacePx: 70, steadySlack: 0,
     strictThreshold: 0.5, strictMargin: 0.2, lingerTries: 15, dimLight: 40, tooDarkLight: 20,
-    learnMax: 0.45, learnMargin: 0.2, sameLook: 0.08, minFacePx: 30, detectorSize: 640 },
+    learnMax: 0.45, learnMargin: 0.2, sameLook: 0.08, minFacePx: 30, detectorSize: 640,
+    // Portraits of the same person measured 0.02-0.27 apart; the closest two different people, 0.54.
+    samePerson: 0.4 },
   // face-api's distances are on another scale; its strict values are a rough equivalent.
   faceapi: { threshold: 0.55, margin: 0.04, marginBig: 0.04, bigFacePx: 70, steadySlack: 0.07,
     strictThreshold: 0.48, strictMargin: 0.08, lingerTries: 15, dimLight: 0, tooDarkLight: 0,
-    learnMax: 0.45, learnMargin: 0.1, sameLook: 0.15, minFacePx: 48, detectorSize: 416 },
+    learnMax: 0.45, learnMargin: 0.1, sameLook: 0.15, minFacePx: 48, detectorSize: 416, samePerson: 0.3 },
 };
 
 export function readOptions(params = new URLSearchParams(location.search)) {
@@ -91,6 +93,7 @@ export function readOptions(params = new URLSearchParams(location.search)) {
     learnMax: D.learnMax,         // only learn automatically from well-lit matches at least this close...
     learnMargin: D.learnMargin,   // ...and this far ahead of the next-closest person
     sameLook: D.sameLook,         // a new signature this close to a saved one adds nothing
+    samePerson: D.samePerson,     // a gallery photo this close to someone's /staff portrait is that person
     steadySlack: D.steadySlack,   // a face that names the same person frame after frame may be this much farther
     trackFrames: 6,               // frames of one face averaged together before matching
     frameGapMs: 100,
@@ -111,6 +114,37 @@ const compact = (desc) => Array.from(desc, (v) => +v.toFixed(4));
 const loadImage = (url) => new Promise((resolve, reject) => {
   const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error(`couldn't load ${url}`)); img.src = url;
 });
+
+// Approved portraits from the company's private photo gallery: people who aren't on /staff but have
+// signed the image and likeness waiver. This repo and its site are public, so the photos are kept
+// encrypted (staff/gallery.bin, made by scripts/gallery-pack.mjs). A device unlocks them once by
+// opening the page with #gallery-key=... (the part after # never leaves the device); the key is kept
+// in this browser's storage.
+const GALLERY_KEY = 'greeter-gallery-key';
+const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function loadGalleryPhotos(log) {
+  const m = location.hash.match(/gallery-key=([\w-]{43})/);
+  if (m) {
+    localStorage.setItem(GALLERY_KEY, m[1]);
+    history.replaceState(null, '', location.href.split('#')[0]);
+    log('Photo-gallery key saved on this device');
+  }
+  const res = await fetch(asset('staff/gallery.bin'), { cache: 'no-cache' }).catch(() => null);
+  if (!res || !res.ok) return [];
+  const key = localStorage.getItem(GALLERY_KEY);
+  if (!key) { log('Photo-gallery portraits are locked on this device: open the key link once to add them'); return []; }
+  try {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const k = await crypto.subtle.importKey('raw', fromB64(key), 'AES-GCM', false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.subarray(0, 12) }, k, buf.subarray(12));
+    const { people } = JSON.parse(new TextDecoder().decode(plain));
+    log(`Photo gallery: ${people.length} portraits of ${new Set(people.map((p) => p.name)).size} people`);
+    return people.map(({ jpeg, ...p }) => ({ ...p, src: URL.createObjectURL(new Blob([fromB64(jpeg)], { type: 'image/jpeg' })) }));
+  } catch (e) {
+    log(`Photo-gallery portraits couldn't be unlocked (${e.name}): open the newest key link`);
+    return [];
+  }
+}
 
 // Closest person (by their closest stored signature) and the runner-up.
 function bestTwo(gallery, desc, dist) {
@@ -536,6 +570,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     const saved = engine.extras.map((x) => JSON.parse(localStorage.getItem(x.key) || '{}'));
     const fresh = {}, freshExtras = engine.extras.map(() => ({}));
     const pending = [];   // extra signatures still to make: [{ person, key, n }]
+    const portraits = new Map();   // name -> portrait signatures (without the far-away/glasses extras)
     let i = 0;
     for (const person of roster) {
       i++;
@@ -544,7 +579,7 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       if (desc === undefined) {
         status(`Learning faces ${i}/${roster.length} (first run only): ${person.name}`);
         try {
-          desc = await engine.enrollPortrait(await loadImage(asset(person.photo)));
+          desc = await engine.enrollPortrait(await loadImage(person.src || asset(person.photo)));
           if (!desc) log(`No face found in photo for ${person.name}`);
         } catch (e) { log(`Photo failed for ${person.name}: ${e.message}`); desc = null; }
         // Save as we go, so a refresh part-way through keeps what was already learned.
@@ -553,13 +588,17 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
       }
       fresh[key] = desc;
       if (!desc) continue;
-      base.set(person.name, [desc]);
+      // Someone can have several photos (/staff plus the photo gallery, or two gallery shots).
+      if (!base.has(person.name)) { base.set(person.name, []); portraits.set(person.name, []); }
+      base.get(person.name).push(desc); portraits.get(person.name).push(desc);
       engine.extras.forEach((x, n) => {
         const v = saved[n][key];
         if (v === undefined) pending.push({ person, key, n });
         else { freshExtras[n][key] = v; if (v) base.get(person.name).push(v); }
       });
     }
+    foldRenamed(roster, portraits);
+    for (let j = pending.length - 1; j >= 0; j--) if (!base.has(pending[j].person.name)) pending.splice(j, 1);
     // Make extras kind by kind (all far-away ones first), so each kind is ready for everyone sooner.
     pending.sort((a, b) => a.n - b.n);
     localStorage.setItem(K.cache, JSON.stringify(fresh));   // also drops people who left
@@ -584,10 +623,28 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
     return { pending, freshExtras };
   }
 
+  // A gallery photo of someone who is on /staff under another name (a new surname, a nickname, a typo)
+  // would give one face two names, and neither would ever win by the lead. Use the /staff name instead.
+  function foldRenamed(roster, portraits) {
+    const onStaff = [...new Set(roster.filter((p) => !p.from).map((p) => p.name))].filter((n) => portraits.has(n));
+    for (const name of new Set(roster.filter((p) => p.from).map((p) => p.name))) {
+      if (onStaff.includes(name) || !portraits.has(name)) continue;
+      let who = null, d = Infinity;
+      for (const s of onStaff) for (const a of portraits.get(s)) for (const b of portraits.get(name)) {
+        const x = dist(a, b);
+        if (x < d) { d = x; who = s; }
+      }
+      if (d > CFG.samePerson) continue;
+      log(`${name} (photo gallery) is ${who} on /staff (${d.toFixed(2)} apart), so they're greeted as ${who}`);
+      base.get(who).push(...base.get(name)); portraits.get(who).push(...portraits.get(name));
+      base.delete(name); portraits.delete(name);
+    }
+  }
+
   async function enrollExtra({ person, key, n }, freshExtras) {
     const x = engine.extras[n];
     let desc = null;
-    try { desc = await x.make(await loadImage(asset(person.photo))); } catch {}
+    try { desc = await x.make(await loadImage(person.src || asset(person.photo))); } catch {}
     freshExtras[n][key] = desc;
     localStorage.setItem(x.key, JSON.stringify(freshExtras[n]));
     if (desc && base.has(person.name)) { base.get(person.name).push(desc); rebuild(person.name); }
@@ -848,7 +905,11 @@ export async function startGreeter({ onGreet, onStatus = () => {}, options = rea
   await startCamera();
   const res = await fetch(asset('staff/roster.json'), { cache: 'no-cache' });
   if (!res.ok) throw new Error('staff/roster.json not found');
-  const g = await buildGallery(await res.json());
+  const roster = await res.json();
+  for (const p of await loadGalleryPhotos(log)) roster.push({ ...p, from: p.from || 'gallery' });
+  // Unlocked from another tab (unlock.html): start again so the gallery portraits are added.
+  addEventListener('storage', (e) => { if (e.key === GALLERY_KEY && e.newValue && e.newValue !== e.oldValue) location.reload(); });
+  const g = await buildGallery(roster);
   renderNear();
   status(`Ready: ${gallery.size} staff enrolled · ${engine.label}`);
   await loop(g);
